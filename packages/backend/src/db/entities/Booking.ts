@@ -1,6 +1,7 @@
 import { Column, CreateDateColumn, Entity, Index, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 import { Flight } from './Flight';
 import { Passenger } from './Passenger';
+import { encryptionTransformer } from '../../utils/encryption';
 
 export type BookingStatus =
   | 'created'
@@ -92,6 +93,17 @@ export class Booking {
   @Column({ type: 'integer', default: 0 })
   contractSubmitAttempts!: number;
 
+  /**
+   * Bounded on-chain confirmation retry state (#1131). `confirmationAttempts`
+   * counts attempts already spent; `confirmationNextAttemptAt` is the earliest
+   * time the worker may retry after backoff (null means due immediately).
+   */
+  @Column({ type: 'integer', default: 0 })
+  confirmationAttempts?: number;
+
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz', nullable: true })
+  confirmationNextAttemptAt?: Date | null;
+
   @Column({ type: 'text', nullable: true })
   lastError?: string | null;
 
@@ -99,6 +111,10 @@ export class Booking {
   @Index()
   @Column({ type: 'varchar', length: 256, nullable: true })
   providerOfferId?: string | null;
+
+  /** Private airline confirmation. Select explicitly in the reconciliation API. */
+  @Column({ type: 'text', nullable: true, select: false, transformer: encryptionTransformer })
+  supplierBookingReference?: string | null;
 
   @CreateDateColumn({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz' })
   createdAt!: Date;

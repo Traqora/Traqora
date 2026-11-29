@@ -1,12 +1,10 @@
-640 Idempotent booking create/confirm API
+#1135 Add booking reconciliation dashboard data
 Repo Avatar
 Traqora/Traqora
-Problem / opportunity
-Scoped task: Idempotent booking create/confirm API.
-Relevant area: packages/backend booking orchestration.
+V1 area: Confirmation and reconciliation
 
-Why it matters
-Correctness, security, UX, or velocity for Traqora travel booking on Stellar.
+Goal
+Expose mismatches between supplier, payment, contract, and backend status to authorized operators.
 
 Acceptance criteria
  Reproduce/measure current behavior
@@ -63,3 +61,7 @@ Please describe the tests that you ran to verify your changes. Provide instructi
 - [ ] My changes generate no new linting warnings or TypeScript errors
 - [ ] I have added tests that prove my fix is effective or that my feature works
 - [ ] New and existing unit tests pass locally with my changes
+ The stated v1 outcome is implemented without expanding the documented v1 scope.
+ Automated tests cover the normal path and relevant validation or failure paths.
+ Security, privacy, and accessibility requirements for the touched surface are preserved.
+ User-facing or operational documentation is updated where behavior changes.
