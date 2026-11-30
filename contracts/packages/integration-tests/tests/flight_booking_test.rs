@@ -361,3 +361,28 @@ fn test_flight_booking_payment_replay_prevention() {
     // Attempting to replay the identical payment auth parameters on a different flight booking must panic
     client.reserve_seat(&passenger, &flight_id_2, &seat, &amount);
 }
+
+#[test]
+fn test_atomic_persistence_no_orphaned_traveler_data_on_failure() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let passenger = Address::generate(&env);
+    let contract_id = env.register(FlightBookingContract, ());
+    let client = FlightBookingContractClient::new(&env, &contract_id);
+
+    let flight_id = Symbol::new(&env, "FLATOMIC");
+    let seat = Symbol::new(&env, "20A");
+
+    // Attempt reserve with invalid amount (0) to trigger atomic failure
+    let res = client.try_reserve_seat(&passenger, &flight_id, &seat, &0);
+    assert!(res.is_err());
+
+    // Verify no booking was persisted and no seat index was orphaned
+    assert!(client.get_booking(&1).is_none());
+
+    // Verify the seat can now be successfully reserved with valid parameters (no lock/orphan block)
+    let valid_id = client.reserve_seat(&passenger, &flight_id, &seat, &1_000);
+    let booking = client.get_booking(&valid_id).unwrap();
+    assert_eq!(booking.seat, seat);
+    assert_eq!(booking.escrowed_amount, 1_000);
+}
