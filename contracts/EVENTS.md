@@ -538,12 +538,3 @@ let events = server.get_events(GetEventsRequest {
   `env.events().publish` with hand-written topic literals is what this schema
   exists to prevent. `contracts/packages/shared/events` is the only place a new
   domain or action symbol may be introduced, and it must be added here too.
-| `(flight_booking, reserved)` | `(passenger, flight_id, seat, amount)` | Seat reserved on flight |
-| `(booking, persisted)` | `(booking_id, passenger, timestamp)` | Atomic booking and passenger persistence |
-
-## SupplierCancellation Contract (`supplier`)
-
-| topics                        | data fields                             | description                                                              |
-|-------------------------------|-----------------------------------------|--------------------------------------------------------------------------|
-| `(supplier, cancelled)`       | `(supplier_id, booking_id)`             | Supplier confirmed cancellation outcome                                   |
-| `(supplier, pending)`         | `(supplier_id, booking_id)`             | Supplier cancellation outcome ambiguous — booking preserved in pending state |
