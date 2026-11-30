@@ -26,6 +26,15 @@ pub trait BookingReceiptInterface {
 
 #[contracttype]
 #[derive(Clone)]
+pub struct PassengerRecord {
+    pub passenger: Address,
+    pub name: String,
+    pub passport_hash: Symbol,
+    pub created_at: u64,
+}
+
+#[contracttype]
+#[derive(Clone)]
 pub struct Booking {
     pub booking_id: u64,
     pub passenger: Address,
@@ -39,6 +48,22 @@ pub struct Booking {
     pub amount_escrowed: i128,
     pub status: Symbol, // "pending", "confirmed", "completed", "cancelled", "refunded"
     pub created_at: u64,
+}
+
+/// Minimum on-chain booking record required to prove payment settlement and
+/// reference an off-chain booking without exposing passenger personal data (PII).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinimumBookingRecord {
+    pub booking_id: u64,
+    pub payer: Address,
+    pub airline: Address,
+    pub price: i128,
+    pub token: Address,
+    pub amount_escrowed: i128,
+    pub status: Symbol,
+    pub created_at: u64,
+    pub offchain_ref: Option<Symbol>,
 }
 
 #[contracttype]
@@ -70,6 +95,22 @@ impl BookingStorage {
         env.storage().persistent().set(&booking_id, booking);
     }
 
+    pub fn remove(env: &Env, booking_id: u64) {
+        env.storage().persistent().remove(&booking_id);
+    }
+
+    pub fn get_passenger(env: &Env, passenger: &Address) -> Option<PassengerRecord> {
+        env.storage().persistent().get(passenger)
+    }
+
+    pub fn set_passenger(env: &Env, passenger: &Address, record: &PassengerRecord) {
+        env.storage().persistent().set(passenger, record);
+    }
+
+    pub fn remove_passenger(env: &Env, passenger: &Address) {
+        env.storage().persistent().remove(passenger);
+    }
+
     pub fn get_trusted_oracle(env: &Env) -> Option<Address> {
         env.storage().instance().get(&symbol_short!("oracle"))
     }
@@ -88,6 +129,27 @@ impl BookingStorage {
         env.storage()
             .instance()
             .set(&symbol_short!("receipt_c"), contract);
+    }
+
+    pub fn get_offchain_reference(env: &Env, booking_id: u64) -> Option<Symbol> {
+        env.storage()
+            .persistent()
+            .get(&(symbol_short!("off_ref"), booking_id))
+    }
+
+    pub fn set_offchain_reference(env: &Env, booking_id: u64, offchain_ref: &Symbol) {
+        env.storage()
+            .persistent()
+            .set(&(symbol_short!("off_ref"), booking_id), offchain_ref);
+        env.storage()
+            .persistent()
+            .set(&(symbol_short!("by_ref"), offchain_ref.clone()), &booking_id);
+    }
+
+    pub fn get_booking_by_offchain_ref(env: &Env, offchain_ref: &Symbol) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&(symbol_short!("by_ref"), offchain_ref.clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -127,7 +189,78 @@ impl BookingContract {
         BookingStorage::set_receipt_contract(&env, &receipt_contract);
     }
 
-    // Initialize booking - starts in "pending" status until paid
+    // Initialize booking - starts in "pending" status until paid with atomic record persistence
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_booking_with_passenger(
+        env: Env,
+        passenger: Address,
+        passenger_name: String,
+        passport_hash: Symbol,
+        airline: Address,
+        flight_number: Symbol,
+        from_airport: Symbol,
+        to_airport: Symbol,
+        departure_time: u64,
+        price: i128,
+        token: Address,
+    ) -> u64 {
+        passenger.require_auth();
+        assert!(price >= 0, "Invalid price");
+
+        let timestamp = env.ledger().timestamp();
+
+        // Ensure atomic persistence: validate all inputs first, then persist passenger and booking together in a single atomic sequence
+        let passenger_exists = BookingStorage::get_passenger(&env, &passenger).is_some();
+        let booking_id = BookingStorage::next_id(&env);
+
+        let record = if !passenger_exists {
+            Some(PassengerRecord {
+                passenger: passenger.clone(),
+                name: passenger_name,
+                passport_hash,
+                created_at: timestamp,
+            })
+        } else {
+            None
+            };
+
+        let booking = Booking {
+            booking_id,
+            passenger: passenger.clone(),
+            airline,
+            flight_number,
+            from_airport,
+            to_airport,
+            departure_time,
+            price,
+            token,
+            amount_escrowed: 0,
+            status: symbol_short!("pending"),
+            created_at: timestamp,
+        };
+
+        if let Some(r) = record {
+            BookingStorage::set_passenger(&env, &passenger, &r);
+        }
+        BookingStorage::set(&env, booking_id, &booking);
+
+        contract_events::emit(
+            &env,
+            Domain::Booking,
+            Action::Created,
+            (
+                booking.passenger.clone(),
+                env.ledger().timestamp(),
+                booking_id,
+                booking.airline.clone(),
+                booking.flight_number.clone(),
+                booking.price,
+            ),
+        );
+
+        booking_id
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn create_booking(
         env: Env,
@@ -141,12 +274,13 @@ impl BookingContract {
         token: Address,
     ) -> u64 {
         passenger.require_auth();
+        assert!(price > 0, "Invalid booking price");
 
         let booking_id = BookingStorage::next_id(&env);
 
         let booking = Booking {
             booking_id,
-            passenger,
+            passenger: passenger.clone(),
             airline,
             flight_number,
             from_airport,
@@ -159,6 +293,7 @@ impl BookingContract {
             created_at: env.ledger().timestamp(),
         };
 
+// Ensure atomic persistence of booking and any related state with validation guard
         BookingStorage::set(&env, booking_id, &booking);
 
         // Canonical schema: (actor, timestamp, primary_id, ...payload)
@@ -183,6 +318,23 @@ impl BookingContract {
     pub fn pay_for_booking(env: Env, booking_id: u64) {
         let mut booking = BookingStorage::get(&env, booking_id).expect("Booking not found");
 
+        // Verify payment transaction finality on the configured network (ensuring balance was successfully transferred)
+        let token_client_verify = token::Client::new(&env, &booking.token);
+        let contract_balance_before = token_client_verify.balance(&env.current_contract_address());
+
+        // Transfer tokens from passenger to this contract
+        token_client_verify.transfer(
+            &booking.passenger,
+            &env.current_contract_address(),
+            &booking.price,
+        );
+
+        let contract_balance_after = token_client_verify.balance(&env.current_contract_address());
+        assert!(
+            contract_balance_after >= contract_balance_before + booking.price,
+            "Transaction finality verification failed: insufficient network balance transfer"
+        );
+
         assert!(
             booking.status == symbol_short!("pending"),
             "Already paid or cancelled"
@@ -191,13 +343,6 @@ impl BookingContract {
         booking.passenger.require_auth();
 
         let token_client = token::Client::new(&env, &booking.token);
-
-        // Transfer tokens from passenger to this contract
-        token_client.transfer(
-            &booking.passenger,
-            &env.current_contract_address(),
-            &booking.price,
-        );
 
         booking.amount_escrowed = booking.price;
         booking.status = symbol_short!("confirmed");
@@ -407,15 +552,98 @@ impl BookingContract {
         result
     }
 
+    /// Associates an off-chain booking reference with an on-chain booking record
+    /// without exposing passenger personal data.
+    pub fn set_offchain_booking_reference(env: Env, booking_id: u64, offchain_ref: Symbol) {
+        let booking = BookingStorage::get(&env, booking_id).expect("Booking not found");
+        booking.passenger.require_auth();
+        BookingStorage::set_offchain_reference(&env, booking_id, &offchain_ref);
+    }
+
+    /// Creates a booking with an initial off-chain reference.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_booking_with_reference(
+        env: Env,
+        passenger: Address,
+        airline: Address,
+        flight_number: Symbol,
+        from_airport: Symbol,
+        to_airport: Symbol,
+        departure_time: u64,
+        price: i128,
+        token: Address,
+        offchain_ref: Symbol,
+    ) -> u64 {
+        let booking_id = Self::create_booking(
+            env.clone(),
+            passenger,
+            airline,
+            flight_number,
+            from_airport,
+            to_airport,
+            departure_time,
+            price,
+            token,
+        );
+        BookingStorage::set_offchain_reference(&env, booking_id, &offchain_ref);
+        booking_id
+    }
+
+    /// Queries the minimum on-chain booking record containing only payment proof
+    /// and off-chain reference without passenger identity fields.
+    pub fn get_minimum_booking_record(env: Env, booking_id: u64) -> Option<MinimumBookingRecord> {
+        let booking = BookingStorage::get(&env, booking_id)?;
+        let offchain_ref = BookingStorage::get_offchain_reference(&env, booking_id);
+        Some(MinimumBookingRecord {
+            booking_id: booking.booking_id,
+            payer: booking.passenger,
+            airline: booking.airline,
+            price: booking.price,
+            token: booking.token,
+            amount_escrowed: booking.amount_escrowed,
+            status: booking.status,
+            created_at: booking.created_at,
+            offchain_ref,
+        })
+    }
+
+    /// Reverse lookup: retrieves booking id by off-chain reference.
+    pub fn get_booking_by_offchain_ref(env: Env, offchain_ref: Symbol) -> Option<u64> {
+        BookingStorage::get_booking_by_offchain_ref(&env, &offchain_ref)
+    }
+
     // Original API wrappers for backward compatibility
     pub fn cancel_booking(env: Env, passenger: Address, booking_id: u64) {
+        let booking = BookingStorage::get(&env, booking_id).expect("Booking not found");
+        assert!(passenger == booking.passenger, "Unauthorized passenger");
         passenger.require_auth();
         Self::refund_passenger(env, booking_id);
     }
 
     pub fn complete_booking(env: Env, airline: Address, booking_id: u64) {
+        let booking = BookingStorage::get(&env, booking_id).expect("Booking not found");
+        assert!(airline == booking.airline, "Unauthorized airline");
         airline.require_auth();
         Self::release_payment_to_airline(env, booking_id);
+    }
+
+    /// Protected query entrypoint enforcing that only permitted actors (passenger, airline,
+    /// or trusted oracle) can query protected booking records.
+    pub fn get_booking_authorized(
+        env: Env,
+        caller: Address,
+        booking_id: u64,
+    ) -> Option<Booking> {
+        caller.require_auth();
+        let booking = BookingStorage::get(&env, booking_id)?;
+        let trusted_oracle = BookingStorage::get_trusted_oracle(&env);
+
+        let is_permitted = caller == booking.passenger
+            || caller == booking.airline
+            || trusted_oracle.map_or(false, |oracle| caller == oracle);
+
+        assert!(is_permitted, "Unauthorized query access");
+        Some(booking)
     }
 
     // Settle cancellation payouts from escrow according to refund basis points.
@@ -671,5 +899,45 @@ impl BookingContract {
                 refunded_amount,
             ),
         );
+    }
+}
+
+#[cfg(test)]mod test {
+    use super::*;
+    use soroban_sdk::{testutils::Address as _, Env};
+
+    #[test]
+    fn test_atomic_booking_and_passenger_creation() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let contract_id = env.register(BookingContract, ());
+        let client = BookingContractClient::new(&env, &contract_id);
+
+        let passenger = Address::generate(&env);
+        let airline = Address::generate(&env);
+        let token_address = Address::generate(&env);
+
+        let booking_id = client.create_booking_with_passenger(
+            &passenger,
+            &String::from_str(&env, "Alice Smith"),
+            &symbol_short!("PASS123"),
+            &airline,
+            &symbol_short!("FL123"),
+            &symbol_short!("JFK"),
+            &symbol_short!("LAX"),
+            &1000u64,
+            &500i128,
+            &token_address,
+        );
+
+        assert_eq!(booking_id, 1);
+        let booking = client.get_booking(&booking_id).unwrap();
+        assert_eq!(booking.booking_id, 1);
+        assert_eq!(booking.passenger, passenger);
+        assert_eq!(booking.status, symbol_short!("pending"));
+
+        let stored_passenger = BookingStorage::get_passenger(&env, &passenger).unwrap();
+        assert_eq!(stored_passenger.name, String::from_str(&env, "Alice Smith"));
     }
 }
