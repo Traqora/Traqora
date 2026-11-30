@@ -669,7 +669,7 @@ impl SupplierCancellationContract {
                 .persistent()
                 .set(&state_key, &CancellationState::AmbiguousPreservedPending);
             env.events().publish(
-                (symbol_short!("cancel"), symbol_short!("pending")),
+                (symbol_short!("supplier"), symbol_short!("pending")),
                 (supplier, booking_id),
             );
             CancellationState::AmbiguousPreservedPending
@@ -678,7 +678,7 @@ impl SupplierCancellationContract {
                 .persistent()
                 .set(&state_key, &CancellationState::Confirmed);
             env.events().publish(
-                (symbol_short!("cancel"), symbol_short!("confirmed")),
+                (symbol_short!("supplier"), symbol_short!("cancelled")),
                 (supplier, booking_id),
             );
             CancellationState::Confirmed
