@@ -29,6 +29,9 @@ jest.mock('../src/db/dataSource', () => ({
   },
 }));
 
+// Native profiler binary is platform-specific and irrelevant to these tests.
+jest.mock('@sentry/profiling-node', () => ({ nodeProfilingIntegration: jest.fn(() => ({})) }));
+
 jest.mock('../src/middleware/authMiddleware', () => ({
   requireAuth: (req: Request, _res: Response, next: NextFunction) => {
     const wallet = req.header('x-test-wallet');
