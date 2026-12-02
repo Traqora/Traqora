@@ -130,7 +130,7 @@ fn test_refund_flow() {
 
 #[test]
 #[should_panic(expected = "Invalid booking status transition: expected pending")]
-fn test_invalid_state_transition_pay_completed_booking() {
+fn test_invalid_state_transition_pay_cancelled_booking() {
     let env = new_env();
     let actors = generate_actors(&env);
     let contracts = register_contracts(&env);
@@ -148,11 +148,14 @@ fn test_invalid_state_transition_pay_completed_booking() {
         &contracts.token.address,
     );
 
-    contracts.token.mint(&actors.admin, &actors.passenger, &price);
-    contracts.booking.pay_for_booking(&booking_id);
-    contracts.booking.release_payment_to_airline(&booking_id);
-
-    // Attempting to pay again on a completed booking must be rejected
+    // Cancel the pending booking, then attempt to pay for it: a cancelled
+    // booking must not move back into the paid/confirmed state.
+    contracts
+        .booking
+        .cancel_booking(&actors.passenger, &booking_id);
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &price);
     contracts.booking.pay_for_booking(&booking_id);
 }
 
@@ -199,13 +202,17 @@ fn test_concurrent_transition_attempts_serialized() {
         &contracts.token.address,
     );
 
-    contracts.token.mint(&actors.admin, &actors.passenger, &price);
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &price);
     contracts.booking.pay_for_booking(&booking_id);
 
     // Simulate concurrent release attempts: first succeeds, second panics due to invalid status
     contracts.booking.release_payment_to_airline(&booking_id);
 
-    let res = contracts.booking.try_release_payment_to_airline(&booking_id);
+    let res = contracts
+        .booking
+        .try_release_payment_to_airline(&booking_id);
     assert!(res.is_err());
 }
 

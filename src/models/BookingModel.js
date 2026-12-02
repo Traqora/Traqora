@@ -20,6 +20,12 @@ class Booking {
     this.status = upperNewStatus;
   }
 
+  // Persistence is provided by the configured data store; callers (and tests)
+  // supply the lookup implementation.
+  static async findById() {
+    throw new Error('BookingModel.findById requires a configured data store');
+  }
+
   async updateStatus(newStatus) {
     this.transitionTo(newStatus);
     this.status = this.status.toLowerCase();

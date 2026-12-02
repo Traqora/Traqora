@@ -1,7 +1,8 @@
-const bookingService = require('../src/services/bookingService');
-const Booking = require('../src/models/booking');
+const { bookingService } = require('../src/services/bookingService');
+const Booking = require('../src/models/BookingModel');
 
-jest.mock('../src/models/booking');
+jest.mock('../src/models/BookingModel', () => ({ findById: jest.fn() }));
+jest.mock('../src/data/db', () => ({ pool: {} }), { virtual: true });
 
 describe('BookingService State Transitions', () => {
   beforeEach(() => {

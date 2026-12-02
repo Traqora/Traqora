@@ -1,4 +1,4 @@
-const Booking = require('../src/models/Booking');
+const Booking = require('../src/models/BookingModel');
 
 describe('Booking State Transitions', () => {
   test('allows legal transition from pending to confirmed', async () => {

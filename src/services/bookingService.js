@@ -1,12 +1,6 @@
-const Booking = require('../models/booking');
+const Booking = require('../models/BookingModel');
+const { VALID_TRANSITIONS } = require('../models/booking');
 const db = require('../data/db');
-
-const VALID_TRANSITIONS = {
-  pending: ['confirmed', 'cancelled'],
-  confirmed: ['completed', 'cancelled'],
-  cancelled: [],
-  completed: [],
-};
 
 class BookingService {
   async updateBookingStatus(bookingId, newState) {

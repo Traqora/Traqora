@@ -113,6 +113,7 @@ impl FlightBookingContract {
 
     pub fn refund_booking(env: Env, booking_id: u64) {
         let mut booking = Self::get_booking(env.clone(), booking_id).expect("Booking not found");
+        booking.passenger.require_auth();
         assert!(
             booking.state == BookingState::Confirmed,
             "Invalid booking status transition for refund"
