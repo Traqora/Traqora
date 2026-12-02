@@ -205,7 +205,7 @@ fn test_idempotent_supplier_booking_submission() {
         &1704067200,
         &price,
         &contracts.token.address,
-        supplier_ref.clone(),
+        &supplier_ref,
     );
 
     // Retry with the same supplier reference should return the identical booking id idempotently
@@ -218,7 +218,7 @@ fn test_idempotent_supplier_booking_submission() {
         &1704067200,
         &price,
         &contracts.token.address,
-        supplier_ref,
+        &supplier_ref,
     );
 
     assert_eq!(booking_id_1, booking_id_2);
@@ -227,7 +227,7 @@ fn test_idempotent_supplier_booking_submission() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "Supplier reference reuse with mismatched booking parameters")]
 fn test_idempotent_supplier_booking_mismatched_data() {
     let env = new_env();
     let actors = generate_actors(&env);
@@ -247,7 +247,7 @@ fn test_idempotent_supplier_booking_mismatched_data() {
         &1704067200,
         &price1,
         &contracts.token.address,
-        supplier_ref.clone(),
+        &supplier_ref,
     );
 
     // Retry with the same supplier reference but mismatched price/parameters should fail or validate.
@@ -261,7 +261,7 @@ fn test_idempotent_supplier_booking_mismatched_data() {
         &1704067200,
         &price2,
         &contracts.token.address,
-        supplier_ref,
+        &supplier_ref,
     );
 }
 
