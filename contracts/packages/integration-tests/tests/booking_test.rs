@@ -17,7 +17,6 @@ fn test_payment_transaction_finality_validation() {
         &1704067200,
         &1000000000,
         &contracts.token.address,
-        &None,
     );
 
     // Attempt payment without minting/transferring tokens — should fail finality verification
@@ -28,7 +27,9 @@ fn test_payment_transaction_finality_validation() {
     );
 
     // Mint and transfer tokens for the normal path
-    contracts.token.mint(&actors.admin, &actors.passenger, &1000000000);
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &1000000000);
     contracts.booking.pay_for_booking(&booking_id);
 
     let b = contracts.booking.get_booking(&booking_id).unwrap();
@@ -54,7 +55,6 @@ fn test_payment_escrow_flow() {
         &1704067200,
         &price,
         &contracts.token.address,
-        &None,
     );
 
     let booking = contracts.booking.get_booking(&booking_id).unwrap();
@@ -108,7 +108,6 @@ fn test_refund_flow() {
         &departure_time,
         &price,
         &contracts.token.address,
-        &None,
     );
 
     contracts
@@ -192,7 +191,7 @@ fn test_idempotent_booking_creation() {
     let price = 100_0000000i128;
     let idempotency_key = Some(Symbol::new(&env, "idem_key_123"));
 
-    let booking_id_1 = contracts.booking.create_booking(
+    let booking_id_1 = contracts.booking.create_booking_idempotent(
         &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL123"),
@@ -204,7 +203,7 @@ fn test_idempotent_booking_creation() {
         &idempotency_key,
     );
 
-    let booking_id_2 = contracts.booking.create_booking(
+    let booking_id_2 = contracts.booking.create_booking_idempotent(
         &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL123"),
@@ -227,7 +226,6 @@ fn test_idempotent_booking_creation() {
         &1704067200,
         &price,
         &contracts.token.address,
-        &None,
     );
 
     let booking_without_key_2 = contracts.booking.create_booking(
@@ -239,7 +237,6 @@ fn test_idempotent_booking_creation() {
         &1704067200,
         &price,
         &contracts.token.address,
-        &None,
     );
 
     assert_ne!(booking_without_key_1, booking_without_key_2);
@@ -263,7 +260,6 @@ fn test_create_booking_atomic_validation_failure_zero_price() {
         &1704067200,
         &0,
         &contracts.token.address,
-        &None,
     );
 }
 
@@ -285,6 +281,5 @@ fn test_create_booking_atomic_validation_failure_negative_price() {
         &1704067200,
         &-100,
         &contracts.token.address,
-        &None,
     );
 }

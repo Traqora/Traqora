@@ -189,11 +189,15 @@ impl BookingStorage {
     }
 
     pub fn get_booking_by_idempotency_key(env: &Env, key: &Symbol) -> Option<u64> {
-        env.storage().persistent().get(key)
+        env.storage()
+            .persistent()
+            .get(&(symbol_short!("idem_key"), key.clone()))
     }
 
     pub fn set_idempotency_key(env: &Env, key: &Symbol, booking_id: u64) {
-        env.storage().persistent().set(key, &booking_id);
+        env.storage()
+            .persistent()
+            .set(&(symbol_short!("idem_key"), key.clone()), &booking_id);
     }
 
     pub fn record_audit(
@@ -340,6 +344,35 @@ impl BookingContract {
 
     #[allow(clippy::too_many_arguments)]
     pub fn create_booking(
+        env: Env,
+        passenger: Address,
+        airline: Address,
+        flight_number: Symbol,
+        from_airport: Symbol,
+        to_airport: Symbol,
+        departure_time: u64,
+        price: i128,
+        token: Address,
+    ) -> u64 {
+        Self::create_booking_idempotent(
+            env,
+            passenger,
+            airline,
+            flight_number,
+            from_airport,
+            to_airport,
+            departure_time,
+            price,
+            token,
+            None,
+        )
+    }
+
+    /// Creates a booking idempotently. When `idempotency_key` is provided and a
+    /// booking was already created with the same key, the existing booking id is
+    /// returned instead of creating a duplicate booking.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_booking_idempotent(
         env: Env,
         passenger: Address,
         airline: Address,
@@ -636,7 +669,6 @@ impl BookingContract {
             departure_time,
             price,
             token,
-            None,
         );
         BookingStorage::set_offchain_reference(&env, booking_id, &offchain_ref);
         booking_id
