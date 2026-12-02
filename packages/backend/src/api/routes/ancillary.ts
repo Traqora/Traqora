@@ -79,7 +79,7 @@ router.get(
     const result = await ancillaryService.checkAvailability(
       parsedBookingId.data,
       serviceCode,
-      req.user?.walletAddress,
+      req.user?.walletAddress ?? '',
       req.query as Record<string, string | number | boolean>,
     );
 
@@ -97,7 +97,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const parsed = purchaseSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-    const purchase = await ancillaryService.purchase(parsed.data, req.user?.walletAddress);
+    const purchase = await ancillaryService.purchase(parsed.data, req.user?.walletAddress ?? '');
     return res.status(201).json({ data: purchase });
   }),
 );
@@ -112,7 +112,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const parsed = upgradeBidSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-    const bid = await ancillaryService.placeUpgradeBid(parsed.data, req.user?.walletAddress);
+    const bid = await ancillaryService.placeUpgradeBid(parsed.data, req.user?.walletAddress ?? '');
     return res.status(201).json({ data: bid });
   }),
 );
@@ -159,7 +159,7 @@ router.get(
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
     const recommendations = await ancillaryService.recommendations(
       parsed.data,
-      req.user?.walletAddress,
+      req.user?.walletAddress ?? '',
     );
     return res.json({ data: recommendations });
   }),

@@ -151,13 +151,43 @@ describe('AncillaryService', () => {
   });
 
   it('prevents a wallet from purchasing extras for another wallet booking', async () => {
-    const { service } = setup(booking({ walletAddress: 'GBOOKINGOWNER' }));
+    const { service, purchaseRepository } = setup(
+      booking({ passenger: { sorobanAddress: 'GBOOKINGOWNER' } as Booking['passenger'] }),
+    );
+    // Reported as not found so booking ids cannot be probed across accounts (#1143).
     await expect(
       service.purchase(
         { bookingId: 'booking-id', serviceCode: 'PRIORITY_BOARDING' },
         'GDIFFERENTWALLET',
       ),
-    ).rejects.toThrow('different wallet');
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(purchaseRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the requester has no wallet or the booking has no owner', async () => {
+    const owned = setup(
+      booking({ passenger: { sorobanAddress: 'GBOOKINGOWNER' } as Booking['passenger'] }),
+    );
+    await expect(
+      owned.service.recommendations('booking-id', ''),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    const ownerless = setup(booking());
+    await expect(
+      ownerless.service.recommendations('booking-id', 'GBOOKINGOWNER'),
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('lets the owning wallet read and purchase extras for its booking', async () => {
+    const { service, purchaseRepository } = setup(
+      booking({ passenger: { sorobanAddress: 'GBOOKINGOWNER' } as Booking['passenger'] }),
+    );
+    await expect(service.recommendations('booking-id', 'GBOOKINGOWNER')).resolves.toBeDefined();
+    await service.purchase(
+      { bookingId: 'booking-id', serviceCode: 'PRIORITY_BOARDING' },
+      'GBOOKINGOWNER',
+    );
+    expect(purchaseRepository.save).toHaveBeenCalled();
   });
 
   it('enforces minimum upgrade bids and stores valid bids as pending', async () => {
