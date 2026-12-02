@@ -581,16 +581,7 @@ impl BookingContract {
     }
 
     // Helper to get booking details
-    pub fn get_booking(env: Env, caller: Address, booking_id: u64) -> Option<Booking> {
-        caller.require_auth();
-        let booking = Self::get_booking_internal(&env, booking_id)?;
-        if caller != booking.passenger && caller != booking.airline {
-            panic!("Unauthorized booking access");
-        }
-        Some(booking)
-    }
-
-    pub fn get_booking_internal(env: &Env, booking_id: u64) -> Option<Booking> {
+    pub fn get_booking(env: Env, booking_id: u64) -> Option<Booking> {
         BookingStorage::get(&env, booking_id)
     }
 
