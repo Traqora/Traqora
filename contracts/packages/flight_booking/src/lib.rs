@@ -42,6 +42,7 @@ pub struct Booking {
 enum DataKey {
     NextId,
     Booking(u64),
+    SupplierRef(Symbol),
 }
 
 #[contract]
@@ -56,6 +57,65 @@ impl FlightBookingContract {
         seat: Symbol,
         amount: i128,
     ) -> u64 {
+        Self::reserve_seat_internal(env, passenger, flight_id, seat, amount, None)
+    }
+
+    /// Reserve a seat with a supplier reference. Retrying with the same
+    /// supplier reference returns the original booking id instead of
+    /// submitting a duplicate booking.
+    pub fn reserve_seat_with_ref(
+        env: Env,
+        passenger: Address,
+        flight_id: Symbol,
+        seat: Symbol,
+        amount: i128,
+        supplier_ref: Symbol,
+    ) -> u64 {
+        Self::reserve_seat_internal(env, passenger, flight_id, seat, amount, Some(supplier_ref))
+    }
+
+    pub fn get_booking(env: Env, booking_id: u64) -> Option<Booking> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Booking(booking_id))
+    }
+
+    pub fn init_upgrade_owner(env: Env, owner: Address) {
+        access::UpgradeTimelock::init_upgrade_owner(&env, &owner);
+    }
+
+    pub fn create_booking(
+        env: Env,
+        passenger: Address,
+        flight_id: Symbol,
+        seat: Symbol,
+        amount: i128,
+    ) -> u64 {
+        Self::reserve_seat(env, passenger, flight_id, seat, amount)
+    }
+}
+
+impl FlightBookingContract {
+    fn reserve_seat_internal(
+        env: Env,
+        passenger: Address,
+        flight_id: Symbol,
+        seat: Symbol,
+        amount: i128,
+        supplier_ref: Option<Symbol>,
+    ) -> u64 {
+        passenger.require_auth();
+
+        if let Some(ref supplier_ref) = supplier_ref {
+            if let Some(existing_id) = env
+                .storage()
+                .persistent()
+                .get::<_, u64>(&DataKey::SupplierRef(supplier_ref.clone()))
+            {
+                return existing_id;
+            }
+        }
+
         let payment_auth_key = (
             symbol_short!("pay_auth"),
             passenger.clone(),
@@ -67,7 +127,6 @@ impl FlightBookingContract {
             panic!("Payment authorization already used");
         }
         env.storage().persistent().set(&payment_auth_key, &true);
-        passenger.require_auth();
         assert!(amount > 0, "Invalid amount");
 
         let seat_key = (symbol_short!("seat"), flight_id.clone(), seat.clone());
@@ -94,6 +153,11 @@ impl FlightBookingContract {
             .persistent()
             .set(&DataKey::Booking(booking_id), &booking);
         env.storage().persistent().set(&seat_key, &booking_id);
+        if let Some(supplier_ref) = supplier_ref {
+            env.storage()
+                .persistent()
+                .set(&DataKey::SupplierRef(supplier_ref), &booking_id);
+        }
         env.storage()
             .instance()
             .set(&DataKey::NextId, &(booking_id + 1));
@@ -113,25 +177,5 @@ impl FlightBookingContract {
         );
 
         booking_id
-    }
-
-    pub fn get_booking(env: Env, booking_id: u64) -> Option<Booking> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::Booking(booking_id))
-    }
-
-    pub fn init_upgrade_owner(env: Env, owner: Address) {
-        access::UpgradeTimelock::init_upgrade_owner(&env, &owner);
-    }
-
-    pub fn create_booking(
-        env: Env,
-        passenger: Address,
-        flight_id: Symbol,
-        seat: Symbol,
-        amount: i128,
-    ) -> u64 {
-        Self::reserve_seat(env, passenger, flight_id, seat, amount)
     }
 }

@@ -11,11 +11,12 @@ Key benefits include:
 - Low transaction fees
 - Direct user-to-airline interactions
 - Automated refunds, cancellations, and dispute resolution via smart contracts
+- Idempotent supplier booking submissions to prevent duplicate execution (Issue #1095)
 
 ## Features
 
 ### Flight Booking
-Users can search and book flights directly with airlines.
+Users can search and book flights directly with airlines, supported by idempotent supplier references and automatic reconciliation to prevent duplicate submissions.
 
 ### Smart Contract Management
 All bookings are handled through secure Soroban-based smart contracts on the Stellar network.

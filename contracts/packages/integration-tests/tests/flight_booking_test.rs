@@ -430,3 +430,37 @@ fn test_atomic_persistence_no_orphaned_traveler_data_on_failure() {
     assert_eq!(booking.seat, seat);
     assert_eq!(booking.escrowed_amount, 1_000);
 }
+
+#[test]
+fn test_reserve_seat_with_supplier_ref_is_idempotent() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let passenger = Address::generate(&env);
+    let contract_id = env.register(FlightBookingContract, ());
+    let client = FlightBookingContractClient::new(&env, &contract_id);
+
+    let flight_id = Symbol::new(&env, "FLSUP1");
+    let supplier_ref = Symbol::new(&env, "sup_ref_1");
+
+    let first = client.reserve_seat_with_ref(
+        &passenger,
+        &flight_id,
+        &Symbol::new(&env, "3A"),
+        &1_000i128,
+        &supplier_ref,
+    );
+    // Retrying the same supplier submission returns the original booking
+    // instead of reserving a second seat or reusing the payment authorization.
+    let retry = client.reserve_seat_with_ref(
+        &passenger,
+        &flight_id,
+        &Symbol::new(&env, "3A"),
+        &1_000i128,
+        &supplier_ref,
+    );
+    assert_eq!(first, retry);
+
+    // Bookings without a supplier reference are unaffected by the guard.
+    let other = client.reserve_seat(&passenger, &flight_id, &Symbol::new(&env, "3B"), &1_000i128);
+    assert_ne!(first, other);
+}
