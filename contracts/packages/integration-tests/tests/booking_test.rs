@@ -187,6 +187,54 @@ fn test_payment_replay_prevention_across_bookings() {
 }
 
 #[test]
+fn test_booking_pagination() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let price = 10_0000000i128;
+    for i in 0..5 {
+        contracts.booking.create_booking(
+            &actors.passenger,
+            &actors.airline,
+            &Symbol::new(&env, "FL123"),
+            &Symbol::new(&env, "JFK"),
+            &Symbol::new(&env, "LAX"),
+            &(1704067200 + i),
+            &price,
+            &contracts.token.address,
+        );
+    }
+
+    let page1 = contracts.booking.get_paginated_bookings(&1, &2);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0).unwrap().booking_id, 1);
+    assert_eq!(page1.get(1).unwrap().booking_id, 2);
+
+    let page2 = contracts.booking.get_paginated_bookings(&3, &2);
+    assert_eq!(page2.len(), 2);
+    assert_eq!(page2.get(0).unwrap().booking_id, 3);
+    assert_eq!(page2.get(1).unwrap().booking_id, 4);
+
+    let passenger_page =
+        contracts
+            .booking
+            .get_passenger_bookings_paginated(&actors.passenger, &0, &3);
+    assert_eq!(passenger_page.len(), 3);
+    assert_eq!(passenger_page.get(0).unwrap().booking_id, 1);
+    assert_eq!(passenger_page.get(2).unwrap().booking_id, 3);
+}
+
+#[test]
+#[should_panic(expected = "Limit too large")]
+fn test_booking_pagination_limit_too_large_should_panic() {
+    let env = new_env();
+    let contracts = register_contracts(&env);
+    contracts.booking.get_paginated_bookings(&1, &101);
+}
+
+#[test]
 #[should_panic(expected = "Invalid booking price")]
 fn test_create_booking_atomic_validation_failure_zero_price() {
     let env = new_env();
