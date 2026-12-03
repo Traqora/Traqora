@@ -1,1 +1,2 @@
-/// <reference types="jest" />
+// @ts-ignore
+import '@types/jest';

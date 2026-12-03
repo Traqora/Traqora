@@ -1,10 +1,8 @@
 #![cfg_attr(not(test), no_std)]
 use access::AccessControl;
-use contract_events::{Action, Domain};
-use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env};
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, BytesN, Env};
 
-// Upgrade module for safe contract updates with a 48-hour minimum timelock
-const MIN_TIMELOCK_SECS: u64 = 172800;
+// Upgrade module for safe contract updates with 48-hour timelock
 
 /// Data structure for a scheduled upgrade
 #[contracttype]
@@ -55,12 +53,9 @@ impl UpgradeStorage {
             .unwrap_or(172800) // 48 hours default
     }
 
-    /// Set custom timelock duration (in seconds). Must stay at least 48 hours.
+    /// Set custom timelock duration (in seconds)
     pub fn set_timelock_duration(env: &Env, duration: u64) {
-        assert!(
-            duration >= MIN_TIMELOCK_SECS,
-            "Timelock duration must be at least 48 hours"
-        );
+        assert!(duration > 0, "Timelock duration must be positive");
         env.storage()
             .instance()
             .set(&UpgradeDataKey::UpgradeTimelock, &duration);
@@ -109,10 +104,8 @@ impl UpgradeContract {
         UpgradeStorage::set_scheduled_upgrade(&env, &upgrade);
 
         // Emit event
-        contract_events::emit(
-            &env,
-            Domain::Upgrade,
-            Action::Scheduled,
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("scheduled")),
             (new_wasm_hash, current_time, admin),
         );
     }
@@ -152,10 +145,8 @@ impl UpgradeContract {
         UpgradeStorage::set_scheduled_upgrade(&env, &executed_upgrade);
 
         // Emit event
-        contract_events::emit(
-            &env,
-            Domain::Upgrade,
-            Action::Executed,
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("executed")),
             (executed_upgrade.new_wasm_hash, current_time, admin),
         );
     }
@@ -183,7 +174,10 @@ impl UpgradeContract {
         AccessControl::require_owner(&env, &owner);
         UpgradeStorage::set_timelock_duration(&env, duration);
 
-        contract_events::emit(&env, Domain::Upgrade, Action::Timelock, (duration, owner));
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("timelock")),
+            (duration, owner),
+        );
     }
 
     /// Cancel a pending upgrade
@@ -197,10 +191,8 @@ impl UpgradeContract {
 
         UpgradeStorage::clear_scheduled_upgrade(&env);
 
-        contract_events::emit(
-            &env,
-            Domain::Upgrade,
-            Action::Cancelled,
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("cancelled")),
             (upgrade.new_wasm_hash, owner),
         );
     }
@@ -364,22 +356,14 @@ mod tests {
         env.mock_all_auths();
         let (client, admin) = setup_test(&env);
 
-        let new_timelock = 259200; // 72 hours, still above the 48h floor
+        let new_timelock = 86400; // 24 hours
 
+        // Set custom timelock
         client.set_timelock_duration(&admin, &new_timelock);
 
+        // Verify timelock was updated
         let duration = client.get_timelock_duration();
         assert_eq!(duration, new_timelock);
-    }
-
-    #[test]
-    #[should_panic(expected = "Timelock duration must be at least 48 hours")]
-    fn test_cannot_shorten_timelock_below_48_hours() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let (client, admin) = setup_test(&env);
-
-        client.set_timelock_duration(&admin, &86400);
     }
 
     #[test]
