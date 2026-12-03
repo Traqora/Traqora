@@ -46,3 +46,7 @@ and ledger instead of manually forcing a confirmed state.
 ## Failure Recovery
 - **Atomic Writes**: Soroban ledger transactions execute all storage modifications within a single atomic boundary. If any step fails, the entire transaction reverts.
 - **Orphan Prevention**: Passenger index records and core booking records are updated together. Verify booking IDs using `get_booking` and associated passenger records via `get_passenger_record`.
+
+## Quote Expiry
+
+During checkout and passenger details entry, quotes have an explicit expiration time. Travelers are warned when a quote is close to expiry (accessibility live region enabled) and prevented from submitting stale authorizations if the quote has expired.

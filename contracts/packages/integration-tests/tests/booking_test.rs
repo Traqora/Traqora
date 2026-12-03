@@ -4,41 +4,36 @@ use soroban_sdk::{testutils::Ledger, Symbol};
 #[test]
 fn test_payment_transaction_finality_validation() {
     let env = new_env();
-    env.mock_all_auths();
     let actors = generate_actors(&env);
     let contracts = register_contracts(&env);
     initialize_token(&env, &contracts.token, &actors.admin);
 
-    let client = booking::Client::new(&env, &contracts.booking);
-    let booking_id = client.create_booking(
-        &actors.traveler,
+    let booking_id = contracts.booking.create_booking(
+        &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL123"),
         &Symbol::new(&env, "JFK"),
         &Symbol::new(&env, "LAX"),
         &1704067200,
         &1000000000,
-        &contracts.token,
+        &contracts.token.address,
     );
 
-    let token_client = token::Client::new(&env, &contracts.token);
-    token_client.mint(&actors.admin, &actors.traveler, &1000000000);
-
-    // Attempt payment before transferring tokens to escrow (verifying finality failure path)
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.pay_for_booking(&booking_id);
-    }));
+    // Attempt payment without minting/transferring tokens — should fail finality verification
+    let result = contracts.booking.try_pay_for_booking(&booking_id);
     assert!(
         result.is_err(),
         "Payment without transferred funds should fail finality verification"
     );
 
-    // Now transfer funds properly for normal path
-    token_client.transfer(&actors.traveler, &contracts.booking, &1000000000);
-    client.pay_for_booking(&booking_id);
+    // Mint and transfer tokens for the normal path
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &1000000000);
+    contracts.booking.pay_for_booking(&booking_id);
 
-    let b = client.get_booking(&booking_id);
-    assert_eq!(b.status, BookingStatus::Confirmed);
+    let b = contracts.booking.get_booking(&booking_id).unwrap();
+    assert_eq!(b.status, Symbol::new(&env, "confirmed"));
 }
 
 #[test]
@@ -184,6 +179,67 @@ fn test_payment_replay_prevention_across_bookings() {
 
     // Attempting to replay the exact same payment reference/call for booking 2 must panic
     contracts.booking.pay_for_booking(&booking_id_1);
+}
+
+#[test]
+fn test_idempotent_booking_creation() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let price = 100_0000000i128;
+    let idempotency_key = Some(Symbol::new(&env, "idem_key_123"));
+
+    let booking_id_1 = contracts.booking.create_booking_idempotent(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+        &idempotency_key,
+    );
+
+    let booking_id_2 = contracts.booking.create_booking_idempotent(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+        &idempotency_key,
+    );
+
+    assert_eq!(booking_id_1, booking_id_2);
+
+    let booking_without_key_1 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    let booking_without_key_2 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    assert_ne!(booking_without_key_1, booking_without_key_2);
 }
 
 #[test]
