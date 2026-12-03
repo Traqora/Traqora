@@ -1,4 +1,26 @@
+const Booking = require('../models/BookingModel');
+const { VALID_TRANSITIONS } = require('../models/booking');
 const db = require('../data/db');
+
+class BookingService {
+  async updateBookingStatus(bookingId, newState) {
+    const booking = await Booking.findById(bookingId);
+    if (!booking) {
+      throw new Error('Booking not found');
+    }
+
+    const currentStatus = booking.status;
+    const allowed = VALID_TRANSITIONS[currentStatus] || [];
+
+    if (!allowed.includes(newState)) {
+      throw new Error(`Invalid state transition from ${currentStatus} to ${newState}`);
+    }
+
+    booking.status = newState;
+    await booking.save();
+    return booking;
+  }
+}
 
 async function createBooking(bookingData, passengers) {
   const client = await db.pool.connect();
@@ -41,5 +63,6 @@ async function createBooking(bookingData, passengers) {
 }
 
 module.exports = {
+  bookingService: new BookingService(),
   createBooking
 };
