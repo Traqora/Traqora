@@ -10,12 +10,8 @@ import { Passenger } from "./entities/Passenger";
 import { IdempotencyKey } from "./entities/IdempotencyKey";
 import { AdminUser } from "./entities/AdminUser";
 import { AdminAuditLog } from "./entities/AdminAuditLog";
-import { BookingDeadLetter } from "./entities/BookingDeadLetter";
 import { Refund } from "./entities/Refund";
 import { User } from "./entities/User";
-import { ContractEventLog } from "./entities/ContractEventLog";
-import { ContractEventCursor } from "./entities/ContractEventCursor";
-import { ContractReconciliationAttempt } from "./entities/ContractReconciliationAttempt";
 
 const isTest = process.env.NODE_ENV === "test";
 
@@ -35,12 +31,9 @@ export const AppDataSource = new DataSource(
         NotificationLog,
         AdminUser,
         AdminAuditLog,
-        BookingDeadLetter,
         Refund,
         User,
-        ContractEventLog,
-        ContractEventCursor,
-        ContractReconciliationAttempt,
+
       ],
       logging: false,
     }
@@ -58,12 +51,9 @@ export const AppDataSource = new DataSource(
         NotificationLog,
         AdminUser,
         AdminAuditLog,
-        BookingDeadLetter,
         Refund,
         User,
-        ContractEventLog,
-        ContractEventCursor,
-        ContractReconciliationAttempt,
+
       ],
       migrations: [__dirname + "/migrations/*.{js,ts}"],
       ssl:

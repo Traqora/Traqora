@@ -1,10 +1,6 @@
 import { Router, Request, Response } from "express";
 import { z } from "zod";
-import { passengerNameField as nameField, passengerSchema } from "../schemas";
 import { requireAuth } from "../../middleware/authMiddleware";
-import { requireAdmin } from "../../middleware/adminAuth";
-import { validateBody, validateParams, validateQuery } from "../../middleware/requestValidation";
-import { getBookingForRequester, assertPassengerBelongsToBooking } from "../../middleware/bookingAccess";
 import { asyncHandler } from "../../utils/errorHandler";
 import { AppDataSource } from "../../db/dataSource";
 import { Booking } from "../../db/entities/Booking";
@@ -14,12 +10,6 @@ import {
   getOrCreateIdempotencyKey,
   hashObject,
 } from "../../services/idempotency";
-import {
-  assertCancellationConfirmation,
-  CANCELLATION_TERMS_VERSION,
-} from "../../services/cancellationConfirmation";
-import { runOnceByIdempotencyKey } from "../../services/cancellationIdempotency";
-import { checkoutRateLimiter } from "../../middleware/highRiskRateLimit";
 import { BookingOrchestrationService } from "../../services/bookingOrchestrationService";
 import { getStripe, stripeWebhookSecret } from "../../services/stripe";
 import { submitSignedSorobanXdr } from "../../services/soroban";
@@ -34,111 +24,92 @@ import {
 } from "../../services/specialAssistanceService";
 import type { SpecialAssistanceRequest } from "../../types/specialAssistance";
 import { bookingRateLimit, excludingPaths } from "../../middleware/rate-limit-tiers";
-import { buildItineraryCalendar } from "../../services/itineraryCalendar";
-import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
 
 const router = Router();
 
 // Per-tier booking rate limiting (#550), applied to every route on this
-// router except the Stripe webhook.
+// router except the Stripe webhook — see excludingPaths's doc comment.
+// Wrapped in asyncHandler (the project's existing pattern) so a rejected
+// promise inside the rate limiter — e.g. a Redis error surfacing through
+// rate-limiter-flexible — reaches Express's error handler via next(err)
+// instead of becoming an unhandled rejection.
 router.use(asyncHandler(excludingPaths(bookingRateLimit, ["/webhook/stripe"])));
 
-const passengerUpdateSchema = z
-  .object({
-    email: z.string().email().max(256).optional(),
-    firstName: nameField("First name").optional(),
-    lastName: nameField("Last name").optional(),
-    middleName: z.string().max(100).optional(),
-    title: z.string().max(32).optional(),
-    suffix: z.string().max(32).optional(),
-    dateOfBirth: z.string().max(32).optional(),
-    nationality: z.string().max(64).optional(),
-    phone: z.string().min(4).max(32).optional(),
-    sorobanAddress: z.string().min(1).max(128).optional(),
-  })
-  .strict();
+// IATA name format: letters, spaces, hyphens, and apostrophes only
+const iatanameRegex = /^[A-Za-z\s'\-]+$/;
+const nameField = (label: string) =>
+  z
+    .string()
+    .min(1, `${label} is required`)
+    .max(100, `${label} must be 100 characters or fewer`)
+    .trim()
+    .regex(iatanameRegex, `${label} may only contain letters, spaces, hyphens, and apostrophes`);
 
-const correctedNameSchema = z
-  .object({
-    title: z.string().max(32).optional(),
+const passengerSchema = z.object({
+  email: z.string().email(),
+  firstName: nameField("First name"),
+  lastName: nameField("Last name"),
+  middleName: z.string().optional(),
+  title: z.string().optional(),
+  suffix: z.string().optional(),
+  dateOfBirth: z.string().optional(),
+  nationality: z.string().optional(),
+  phone: z.string().min(4).optional(),
+  sorobanAddress: z.string().min(1),
+});
+
+const passengerUpdateSchema = z.object({
+  email: z.string().email().optional(),
+  firstName: nameField("First name").optional(),
+  lastName: nameField("Last name").optional(),
+  middleName: z.string().optional(),
+  title: z.string().optional(),
+  suffix: z.string().optional(),
+  dateOfBirth: z.string().optional(),
+  nationality: z.string().optional(),
+  phone: z.string().min(4).optional(),
+  sorobanAddress: z.string().min(1).optional(),
+});
+
+const nameCorrectionSchema = z.object({
+  correctedName: z.object({
+    title: z.string().optional(),
     firstName: nameField("First name"),
-    middleName: z.string().max(100).optional(),
+    middleName: z.string().optional(),
     lastName: nameField("Last name"),
-    suffix: z.string().max(32).optional(),
-  })
-  .strict();
+    suffix: z.string().optional(),
+  }),
+  reason: z.string().min(10),
+});
 
-const nameCorrectionSchema = z
-  .object({
-    correctedName: correctedNameSchema,
-    reason: z.string().min(10).max(1000),
-  })
-  .strict();
+const documentVerificationSchema = z.object({
+  documentType: z.enum(['passport', 'national_id', 'drivers_license', 'visa', 'residence_permit', 'other']),
+  documentNumber: z.string().min(1),
+});
 
-const documentVerificationSchema = z
-  .object({
-    documentType: z.enum(["passport", "national_id", "drivers_license", "visa", "residence_permit", "other"]),
-    documentNumber: z.string().min(1).max(128),
-  })
-  .strict();
+const correctionApprovalSchema = z.object({
+  reviewedBy: z.string().min(1),
+});
 
-const correctionApprovalSchema = z
-  .object({
-    reviewedBy: z.string().min(1).max(256),
-  })
-  .strict();
+const correctionRejectionSchema = z.object({
+  reason: z.string().min(5),
+});
 
-const correctionRejectionSchema = z
-  .object({
-    reason: z.string().min(5).max(1000),
-  })
-  .strict();
+const createBookingSchema = z.object({
+  flightId: z.string().uuid(),
+  passenger: passengerSchema,
+});
 
-const createBookingSchema = z
-  .object({
-    flightId: z.string().uuid(),
-    passenger: passengerSchema.strict(),
-    passengers: z
-      .array(
-        z
-          .object({
-            id: z.string().max(128).optional(),
-            dateOfBirth: z.string().min(1).max(32),
-          })
-          .strict(),
-      )
-      .max(20)
-      .optional(),
-    sessionExpiresAt: z.string().min(1).max(64).optional(),
-    offerExpiresAt: z.string().min(1).max(64).optional(),
-    refreshPath: z.string().min(1).max(512).optional(),
-    lastTicketingDate: z.string().min(1).max(64).optional(),
-    lastTicketingDateTime: z.string().min(1).max(64).optional(),
-    providerOfferId: z.string().min(1).max(256).optional(),
-    // Checkout reprice gate (#1189): the confirmed provider total and the
-    // traveler's explicit acceptance are passed through to the orchestrator so
-    // a changed price stops before payment capture.
-    confirmedProviderPriceCents: z.number().int().positive().optional(),
-    repriceAccepted: z.boolean().optional(),
-  })
-  .strict();
-
-const bookingIdParamSchema = z.object({ id: z.string().uuid() }).strict();
-const bookingPassengerParamsSchema = z.object({ id: z.string().uuid(), passengerId: z.string().uuid() }).strict();
-const bookingPassengerCorrectionParamsSchema = z
-  .object({ id: z.string().uuid(), passengerId: z.string().uuid(), correctionId: z.string().uuid() })
-  .strict();
-const groupIdParamSchema = z.object({ id: z.string().uuid() }).strict();
-const submitOnchainBodySchema = z.object({ signedXdr: z.string().min(1).max(200000) }).strict();
-const emptyBodySchema = z.object({}).strict();
+import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
 
 router.post(
   "/",
-  checkoutRateLimiter,
   requireAuth,
-  validateBody(createBookingSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const body = req.body as z.infer<typeof createBookingSchema>;
+    const parsed = createBookingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
 
     const idempotencyKeyHeader = req.header("Idempotency-Key");
     if (!idempotencyKeyHeader || idempotencyKeyHeader.length > 128) {
@@ -146,22 +117,9 @@ router.post(
     }
 
     const requestHash = hashObject({
-      flightId: body.flightId,
-      passenger: body.passenger,
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
       walletAddress: req.user?.walletAddress,
-      ...(body.passengers ? { passengers: body.passengers } : {}),
-      ...(body.sessionExpiresAt ? { sessionExpiresAt: body.sessionExpiresAt } : {}),
-      ...(body.offerExpiresAt ? { offerExpiresAt: body.offerExpiresAt } : {}),
-      ...(body.refreshPath ? { refreshPath: body.refreshPath } : {}),
-      ...(body.lastTicketingDate ? { lastTicketingDate: body.lastTicketingDate } : {}),
-      ...(body.lastTicketingDateTime ? { lastTicketingDateTime: body.lastTicketingDateTime } : {}),
-      providerOfferId: body.providerOfferId,
-      ...(body.confirmedProviderPriceCents !== undefined
-        ? { confirmedProviderPriceCents: body.confirmedProviderPriceCents }
-        : {}),
-      ...(body.repriceAccepted !== undefined
-        ? { repriceAccepted: body.repriceAccepted }
-        : {}),
     });
 
     const bookingRepo = AppDataSource.getRepository(Booking);
@@ -193,53 +151,26 @@ router.post(
       }
     }
 
-    if (
-      req.user?.walletAddress &&
-      body.passenger.sorobanAddress !== req.user.walletAddress
-    ) {
-      throw new BadRequestError(
-        "passenger.sorobanAddress must match authenticated wallet",
-      );
-    }
-
     try {
       const orchestrationService = new BookingOrchestrationService();
       const booking = await orchestrationService.createBooking({
-        flightId: body.flightId,
-        passenger: body.passenger,
+        flightId: parsed.data.flightId,
+        passenger: parsed.data.passenger,
         idempotencyKey: idempotencyKeyHeader,
         walletAddress: req.user?.walletAddress,
-        passengers: body.passengers,
-        sessionExpiresAt: body.sessionExpiresAt,
-        offerExpiresAt: body.offerExpiresAt,
-        refreshPath: body.refreshPath,
-        lastTicketingDate: body.lastTicketingDate,
-        lastTicketingDateTime: body.lastTicketingDateTime,
-        providerOfferId: body.providerOfferId,
-        confirmedProviderPriceCents: body.confirmedProviderPriceCents,
-        repriceAccepted: body.repriceAccepted,
       });
 
+      // Update idempotency key with resource ID
       idem.resourceId = booking.id;
       await idempotencyRepo.save(idem);
 
       return res.status(201).json({
         success: true,
         data: booking,
-        payment: {
-          paymentIntentId: (booking as any).stripePaymentIntentId ?? null,
-          clientSecret: (booking as any).stripeClientSecret ?? null,
-        },
-        soroban: {
-          unsignedXdr: (booking as any).sorobanUnsignedXdr ?? null,
-        },
       });
     } catch (error: any) {
       logger.error("Booking creation failed", { error: error.message });
-
-      if (typeof error?.statusCode === "number" && typeof error?.code === "string") {
-        throw error;
-      }
+      
       if (error.message === "Flight not found") {
         throw new NotFoundError(error.message);
       }
@@ -251,35 +182,28 @@ router.post(
 router.get(
   "/:id",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const booking = await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const booking = await bookingRepo.findOne({ where: { id: req.params.id } });
+    if (!booking) {
+      throw new NotFoundError("Booking not found");
+    }
     return res.json({ success: true, data: booking });
-  }),
-);
-
-router.get(
-  "/:id/itinerary.ics",
-  requireAuth,
-  validateParams(bookingIdParamSchema),
-  asyncHandler(async (req: Request, res: Response) => {
-    const booking = await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
-    const calendar = buildItineraryCalendar(booking);
-    res.setHeader("Content-Type", "text/calendar; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="traqora-${booking.id}.ics"`);
-    return res.status(200).send(calendar);
   }),
 );
 
 router.post(
   "/:id/submit-onchain",
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateBody(submitOnchainBodySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
+    const schema = z.object({ signedXdr: z.string().min(1) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error");
+    }
+
     const bookingRepo = AppDataSource.getRepository(Booking);
-    const booking = await bookingRepo.findOne({ where: { id: req.params.id }, relations: ["passenger", "flight"] });
+    const booking = await bookingRepo.findOne({ where: { id: req.params.id } });
     if (!booking) {
       throw new NotFoundError("Booking not found");
     }
@@ -292,21 +216,21 @@ router.post(
     await bookingRepo.save(booking);
 
     const result = await withRetries(
-      async () => submitSignedSorobanXdr((req.body as { signedXdr: string }).signedXdr),
+      async () => {
+        const r = await submitSignedSorobanXdr(parsed.data.signedXdr);
+        return r;
+      },
       { retries: 3, baseDelayMs: 300 },
     );
 
     booking.sorobanTxHash = result.txHash;
-    booking.sorobanInnerTxHash = result.innerTxHash;
-    booking.sorobanFeeBumpTxHash = result.feeBumpTxHash ?? null;
-    booking.sorobanIsFeeBump = result.isFeeBump;
     booking.status = "onchain_submitted";
     booking.contractSubmitAttempts = (booking.contractSubmitAttempts || 0) + 1;
-    booking.confirmationAttempts = 0;
-    booking.confirmationNextAttemptAt = null;
     await bookingRepo.save(booking);
 
-    return res.status(202).json({ success: true, data: booking, soroban: result });
+    return res
+      .status(202)
+      .json({ success: true, data: booking, soroban: result });
   }),
 );
 
@@ -346,7 +270,9 @@ router.post(
           const ws = getWebSocketServer();
           ws.broadcastBookingStatus(booking.id, booking.status);
         } catch (e) {
-          logger.warn("WebSocket server not ready - skipping booking status broadcast");
+          logger.warn(
+            "WebSocket server not ready - skipping booking status broadcast",
+          );
         }
       }
     }
@@ -358,11 +284,9 @@ router.post(
 router.get(
   "/:id/transaction-status",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
     const bookingRepo = AppDataSource.getRepository(Booking);
-    const booking = await bookingRepo.findOne({ where: { id: req.params.id }, relations: ["passenger", "flight"] });
+    const booking = await bookingRepo.findOne({ where: { id: req.params.id } });
 
     if (!booking) {
       throw new NotFoundError("Booking not found");
@@ -378,6 +302,8 @@ router.get(
       });
     }
 
+    // #784: single idempotent confirm transition — re-polling an already
+    // settled transaction no longer re-saves or re-broadcasts.
     const { outcome, changed, booking: updated, transactionStatus: txStatus } =
       await confirmBookingTx(booking.id);
 
@@ -386,7 +312,9 @@ router.get(
         const ws = getWebSocketServer();
         ws.broadcastBookingStatus(updated.id, updated.status);
       } catch (e) {
-        logger.warn("WebSocket server not ready - skipping booking status broadcast");
+        logger.warn(
+          "WebSocket server not ready - skipping booking status broadcast",
+        );
       }
     }
 
@@ -404,20 +332,19 @@ router.get(
 router.patch(
   "/:id/passengers/:passengerId",
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
-  validateBody(passengerUpdateSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
-    if (!req.body || Object.keys(req.body).length === 0) {
-      throw new BadRequestError("Validation error");
+    const parsed = passengerUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
     }
+
     const passengerRepo = AppDataSource.getRepository(Passenger);
     const passenger = await passengerRepo.findOne({ where: { id: req.params.passengerId } });
     if (!passenger) {
       throw new NotFoundError("Passenger not found");
     }
 
-    Object.assign(passenger, req.body);
+    Object.assign(passenger, parsed.data);
     await passengerRepo.save(passenger);
 
     return res.json({ success: true, data: passenger });
@@ -427,48 +354,70 @@ router.patch(
 router.post(
   "/:id/passengers/:passengerId/correct-name",
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
-  validateBody(nameCorrectionSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
-    const body = req.body as z.infer<typeof nameCorrectionSchema>;
+    const parsed = nameCorrectionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const booking = await bookingRepo.findOne({ where: { id: req.params.id } });
+    if (!booking) {
+      throw new NotFoundError("Booking not found");
+    }
+
+    const passengerRepo = AppDataSource.getRepository(Passenger);
+    const passenger = await passengerRepo.findOne({ where: { id: req.params.passengerId } });
+    if (!passenger) {
+      throw new NotFoundError("Passenger not found");
+    }
+
     const orchestrationService = new BookingOrchestrationService();
     const result = await orchestrationService.requestNameCorrection(
       req.params.id,
       req.params.passengerId,
-      body.correctedName,
-      body.reason,
+      parsed.data.correctedName,
+      parsed.data.reason,
     );
+
     return res.status(201).json({ success: true, data: result });
   }),
 );
 
 router.post(
   "/:id/passengers/:passengerId/correct-name/:correctionId/approve",
-  requireAdmin,
-  validateParams(bookingPassengerCorrectionParamsSchema),
-  validateBody(correctionApprovalSchema),
+  requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    const parsed = correctionApprovalSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
     const orchestrationService = new BookingOrchestrationService();
     const result = await orchestrationService.approveNameCorrection(
       req.params.correctionId,
-      (req.body as { reviewedBy: string }).reviewedBy,
+      parsed.data.reviewedBy,
     );
+
     return res.json({ success: true, data: result });
   }),
 );
 
 router.post(
   "/:id/passengers/:passengerId/correct-name/:correctionId/reject",
-  requireAdmin,
-  validateParams(bookingPassengerCorrectionParamsSchema),
-  validateBody(correctionRejectionSchema),
+  requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    const parsed = correctionRejectionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
     const orchestrationService = new BookingOrchestrationService();
     const result = await orchestrationService.rejectNameCorrection(
       req.params.correctionId,
-      (req.body as { reason: string }).reason,
+      parsed.data.reason,
     );
+
     return res.json({ success: true, data: result });
   }),
 );
@@ -476,17 +425,19 @@ router.post(
 router.post(
   "/:id/passengers/:passengerId/verify-document",
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
-  validateBody(documentVerificationSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
+    const parsed = documentVerificationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
     const orchestrationService = new BookingOrchestrationService();
-    const body = req.body as z.infer<typeof documentVerificationSchema>;
     const result = await orchestrationService.verifyAgainstDocument(
       req.params.passengerId,
-      body.documentType,
-      body.documentNumber,
+      parsed.data.documentType,
+      parsed.data.documentNumber,
     );
+
     return res.json({ success: true, data: result });
   }),
 );
@@ -494,30 +445,25 @@ router.post(
 router.get(
   "/:id/passengers/:passengerId/name-history",
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
     const orchestrationService = new BookingOrchestrationService();
     const history = orchestrationService.getPassengerNameHistory(
       req.params.id,
       req.params.passengerId,
     );
+
     return res.json({ success: true, data: history });
   }),
 );
 
-const nameChangeFeeQuerySchema = z.object({ minor: z.enum(["true", "false"]).optional() }).strict();
-
 router.get(
   "/:id/passengers/:passengerId/name-change-fee",
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
-  validateQuery(nameChangeFeeQuerySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
     const isMinor = req.query.minor === "true";
     const orchestrationService = new BookingOrchestrationService();
     const fee = orchestrationService.calculateNameChangeFee(req.params.id, isMinor);
+
     return res.json({ success: true, data: fee });
   }),
 );
@@ -525,9 +471,7 @@ router.get(
 router.get(
   "/:id/fare-rules",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
     const orchestrationService = new BookingOrchestrationService();
     const rules = await orchestrationService.getBookingFareRules(req.params.id);
     return res.json({ success: true, data: rules });
@@ -537,9 +481,7 @@ router.get(
 router.get(
   "/:id/fare-rules/parsed",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
     const orchestrationService = new BookingOrchestrationService();
     const result = await orchestrationService.getBookingFareRulesWithParsing(req.params.id);
     return res.json({ success: true, data: result });
@@ -549,9 +491,7 @@ router.get(
 router.get(
   "/:id/change-fee-tiers",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
     const orchestrationService = new BookingOrchestrationService();
     const tiers = await orchestrationService.getChangeFeeTiers(req.params.id);
     return res.json({ success: true, data: tiers });
@@ -561,54 +501,50 @@ router.get(
 router.get(
   "/:id/cancellation-tiers",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
     const orchestrationService = new BookingOrchestrationService();
     const tiers = await orchestrationService.getCancellationTiers(req.params.id);
     return res.json({ success: true, data: tiers });
   }),
 );
 
-const changeFlightSchema = z
-  .object({
-    newFlightId: z.string().uuid("Must be a valid flight UUID"),
-  })
-  .strict();
+const changeFlightSchema = z.object({
+  newFlightId: z.string().uuid("Must be a valid flight UUID"),
+});
 
 router.post(
   "/:id/change-quote",
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateBody(changeFlightSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
+    const parsed = changeFlightSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
     const orchestrationService = new BookingOrchestrationService();
     const quote = await orchestrationService.calculateBookingChangeFeeWithFlight(
       req.params.id,
-      (req.body as { newFlightId: string }).newFlightId,
+      parsed.data.newFlightId,
     );
     return res.json({ success: true, data: quote });
   }),
 );
 
-const changeFeeQuerySchema = z
-  .object({
-    newDate: z.string().min(1).max(64),
-  })
-  .strict();
+const changeFeeQuerySchema = z.object({
+  newDate: z.string().min(1, "newDate query parameter is required"),
+});
 
 router.get(
   "/:id/change-fee",
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateQuery(changeFeeQuerySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
+    const parsed = changeFeeQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
     const orchestrationService = new BookingOrchestrationService();
     const quote = await orchestrationService.calculateBookingChangeFee(
       req.params.id,
-      String(req.query.newDate),
+      parsed.data.newDate,
     );
     return res.json({ success: true, data: quote });
   }),
@@ -617,79 +553,39 @@ router.get(
 router.get(
   "/:id/cancellation-refund",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
     const orchestrationService = new BookingOrchestrationService();
     const refund = await orchestrationService.calculateBookingCancellationRefund(req.params.id);
     return res.json({ success: true, data: refund });
   }),
 );
 
-const cancelBookingSchema = z.object({
-  confirm: z.literal(true, {
-    errorMap: () => ({ message: "Explicit cancellation confirmation is required" }),
-  }),
-  termsVersion: z.literal(CANCELLATION_TERMS_VERSION),
-  expectedNetRefundCents: z.number().int().nonnegative(),
-});
-
 router.post(
   "/:id/cancel",
   requireAuth,
-  validateParams(bookingIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
-    const parsed = cancelBookingSchema.safeParse(req.body);
-    if (!parsed.success) {
-      throw new BadRequestError("Validation error", parsed.error.flatten());
-    }
-
-    const idempotencyKey = req.header("Idempotency-Key");
-    if (!idempotencyKey) {
-      throw new BadRequestError("Missing Idempotency-Key header");
-    }
-
     const orchestrationService = new BookingOrchestrationService();
-    const quote = await orchestrationService.calculateBookingCancellationRefund(
-      req.params.id,
-    );
-    assertCancellationConfirmation(quote, parsed.data);
-
-    const requestHash = hashObject({ bookingId: req.params.id, ...parsed.data });
-    const idempotencyRepo = AppDataSource.getRepository(IdempotencyKey);
-    const { result, idempotent } = await runOnceByIdempotencyKey(
-      idempotencyRepo,
-      {
-        key: idempotencyKey,
-        method: req.method,
-        path: req.baseUrl + req.path,
-        requestHash,
-      },
-      () => orchestrationService.processCancellation(req.params.id),
-    );
-
-    return res.json({ success: true, data: result, idempotent });
+    const result = await orchestrationService.processCancellation(req.params.id);
+    return res.json({ success: true, data: result });
   }),
 );
 
-const upgradeQuerySchema = z
-  .object({
-    targetClass: z.enum(["economy", "premium_economy", "business", "first"]),
-  })
-  .strict();
+const upgradeQuerySchema = z.object({
+  targetClass: z.enum(["economy", "premium_economy", "business", "first"]),
+});
 
 router.get(
   "/:id/upgrade-price",
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateQuery(upgradeQuerySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
+    const parsed = upgradeQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
     const orchestrationService = new BookingOrchestrationService();
     const quote = await orchestrationService.calculateUpgradePrice(
       req.params.id,
-      String(req.query.targetClass) as any,
+      parsed.data.targetClass,
     );
     return res.json({ success: true, data: quote });
   }),
@@ -698,203 +594,212 @@ router.get(
 router.post(
   "/:id/upgrade",
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateBody(upgradeQuerySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
+    const parsed = upgradeQuerySchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
     const orchestrationService = new BookingOrchestrationService();
     const result = await orchestrationService.processUpgrade(
       req.params.id,
-      (req.body as { targetClass: string }).targetClass as any,
+      parsed.data.targetClass,
     );
     return res.json({ success: true, data: result });
   }),
 );
 
-// Group booking endpoints (authenticated, validated; organizer-scoped access)
-const createGroupBookingSchema = z
-  .object({
-    groupName: z.string().min(1).max(255),
-    flightId: z.string().uuid(),
-    organizerEmail: z.string().email().max(256),
-    memberEmails: z.array(z.string().email().max(256)).min(1).max(50),
-    splitMethod: z.enum(["equal", "custom", "percentage"]).default("equal"),
-    splitConfig: z.record(z.number().finite().min(0).max(1_000_000_000)).optional(),
-    corporateAccountId: z.string().uuid().optional(),
-    costCenter: z.string().max(128).optional(),
-    department: z.string().max(128).optional(),
-    bookingPolicyId: z.string().uuid().optional(),
-    notes: z.string().max(2000).optional(),
-  })
-  .strict();
+// Group Booking schemas
+const createGroupBookingSchema = z.object({
+  groupName: z.string().min(1).max(255),
+  flightId: z.string().uuid(),
+  organizerEmail: z.string().email(),
+  memberEmails: z.array(z.string().email()).min(1).max(50),
+  splitMethod: z.enum(['equal', 'custom', 'percentage']).default('equal'),
+  corporateAccountId: z.string().uuid().optional(),
+  costCenter: z.string().optional(),
+  department: z.string().optional(),
+  bookingPolicyId: z.string().uuid().optional(),
+});
 
-const groupCheckInSchema = z
-  .object({
-    seatAllocations: z.record(z.string().max(32)).optional(),
-  })
-  .strict();
-
-async function getGroupBookingForRequester(groupBookingId: string, req: Request) {
-  const walletAddress = req.user?.walletAddress;
-  if (!walletAddress) {
-    throw new NotFoundError("Group booking not found");
-  }
-  const orchestrationService = new BookingOrchestrationService();
-  const groupBooking = await orchestrationService.getGroupBooking(groupBookingId);
-  if (!groupBooking) {
-    throw new NotFoundError("Group booking not found");
-  }
-  const organizer = (groupBooking as any).organizerWalletAddress;
-  if (!organizer || organizer !== walletAddress) {
-    throw new NotFoundError("Group booking not found");
-  }
-  return groupBooking;
-}
+const groupCheckInSchema = z.object({
+  seatAllocations: z.record(z.string()).optional(),
+});
 
 router.post(
-  "/group",
+  '/group',
   requireAuth,
-  validateBody(createGroupBookingSchema),
   asyncHandler(async (req: Request, res: Response) => {
+    const parsed = createGroupBookingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError('Validation error', parsed.error.flatten());
+    }
+
     const orchestrationService = new BookingOrchestrationService();
-    const body = req.body as z.infer<typeof createGroupBookingSchema> & {
-      organizerWalletAddress?: string;
-    };
-    const groupBooking = await orchestrationService.createGroupBooking({
-      ...body,
-      organizerWalletAddress: req.user!.walletAddress,
+    const groupBooking = await orchestrationService.createGroupBooking(parsed.data);
+
+    return res.status(201).json({
+      success: true,
+      data: groupBooking,
     });
-    return res.status(201).json({ success: true, data: groupBooking });
   }),
 );
 
 router.post(
-  "/:id/group-checkin",
+  '/:id/group-checkin',
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateBody(groupCheckInSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await getGroupBookingForRequester(req.params.id, req);
+    const parsed = groupCheckInSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      throw new BadRequestError('Validation error', parsed.error.flatten());
+    }
+
     const orchestrationService = new BookingOrchestrationService();
     const result = await orchestrationService.groupCheckIn(
       req.params.id,
-      (req.body as { seatAllocations?: Record<string, string> }).seatAllocations,
+      parsed.data.seatAllocations,
     );
+
     return res.json({ success: true, data: result });
   }),
 );
 
 router.get(
-  "/group/:id",
+  '/group/:id',
   requireAuth,
-  validateParams(groupIdParamSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const groupBooking = await getGroupBookingForRequester(req.params.id, req);
+    const orchestrationService = new BookingOrchestrationService();
+    const groupBooking = await orchestrationService.getGroupBooking(req.params.id);
+
+    if (!groupBooking) {
+      throw new NotFoundError('Group booking not found');
+    }
+
     return res.json({ success: true, data: groupBooking });
   }),
 );
 
-const baggageQuerySchema = z
-  .object({
-    class: z.enum(["economy", "premium_economy", "business", "first"]).optional(),
-    bags: z.coerce.number().int().min(0).max(10).optional(),
-    heaviestBagKg: z.coerce.number().min(0).max(100).optional(),
-  })
-  .strict();
+const baggageQuerySchema = z.object({
+  class: z.enum(["economy", "premium_economy", "business", "first"]).optional(),
+  bags: z.coerce.number().int().min(0).max(10).optional(),
+  heaviestBagKg: z.coerce.number().min(0).max(100).optional(),
+});
 
+/**
+ * GET /bookings/:id/baggage-allowance (issue #387)
+ * Returns the checked/carry-on baggage allowance for a booking, based on
+ * its flight's airline and a cabin class (the booking record itself has
+ * no stored cabin class, so it defaults to economy — pass ?class= to
+ * preview the allowance for a different class, e.g. before upgrading).
+ * When bags/heaviestBagKg are supplied, also returns the excess fee.
+ */
 router.get(
   "/:id/baggage-allowance",
   requireAuth,
-  validateParams(bookingIdParamSchema),
-  validateQuery(baggageQuerySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const booking = await getBookingForRequester(req.params.id, req, ["passenger", "flight"]);
-    const cabinClass = (req.query.class as string | undefined) ?? "economy";
-    const airlineCode = booking.flight?.airlineCode ?? "";
-    const bags = req.query.bags !== undefined ? Number(req.query.bags) : undefined;
-    const heaviestBagKg = req.query.heaviestBagKg !== undefined ? Number(req.query.heaviestBagKg) : undefined;
-
-    if (bags !== undefined && heaviestBagKg !== undefined) {
-      const result = baggageService.calculateExcessFee(airlineCode, cabinClass as any, bags, heaviestBagKg);
-      return res.json({ success: true, data: { ...result, cabinClass, restrictions: RESTRICTION_NOTES } });
+    const parsed = baggageQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new BadRequestError("Invalid query parameters", parsed.error.flatten());
     }
 
-    const allowance = baggageService.getAllowance(airlineCode, cabinClass as any);
-    return res.json({ success: true, data: { allowance, cabinClass, restrictions: RESTRICTION_NOTES } });
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const booking = await bookingRepo.findOne({ where: { id: req.params.id } });
+    if (!booking) {
+      throw new NotFoundError("Booking not found");
+    }
+
+    const cabinClass = parsed.data.class ?? "economy";
+    const airlineCode = booking.flight?.airlineCode ?? "";
+
+    if (parsed.data.bags !== undefined && parsed.data.heaviestBagKg !== undefined) {
+      const result = baggageService.calculateExcessFee(
+        airlineCode,
+        cabinClass,
+        parsed.data.bags,
+        parsed.data.heaviestBagKg,
+      );
+      return res.json({
+        success: true,
+        data: { ...result, cabinClass, restrictions: RESTRICTION_NOTES },
+      });
+    }
+
+    const allowance = baggageService.getAllowance(airlineCode, cabinClass);
+    return res.json({
+      success: true,
+      data: { allowance, cabinClass, restrictions: RESTRICTION_NOTES },
+    });
   }),
 );
 
-const wheelchairSchema = z
-  .object({
-    type: z.enum(["ramp", "boarding", "cabin", "stretcher"]),
-    notes: z.string().max(500).optional(),
-  })
-  .strict();
+const wheelchairSchema = z.object({
+  type: z.enum(['ramp', 'boarding', 'cabin', 'stretcher'] as const),
+  notes: z.string().max(500).optional(),
+});
 
-const medicalOxygenSchema = z
-  .object({
-    type: z.enum(["portable_concentrator", "cylinder"]),
-    flowRateLpm: z.number().int().positive().max(15).optional(),
-    quantity: z.number().int().positive().max(10).optional(),
-    notes: z.string().max(500).optional(),
-  })
-  .strict();
+const medicalOxygenSchema = z.object({
+  type: z.enum(['portable_concentrator', 'cylinder'] as const),
+  flowRateLpm: z.number().int().positive().max(15).optional(),
+  quantity: z.number().int().positive().max(10).optional(),
+  notes: z.string().max(500).optional(),
+});
 
-const specialMealSchema = z
-  .object({
-    mealType: z.string().min(2).max(10),
-    notes: z.string().max(500).optional(),
-  })
-  .strict();
+const specialMealSchema = z.object({
+  mealType: z.string().min(2).max(10),
+  notes: z.string().max(500).optional(),
+});
 
-const serviceAnimalSchema = z
-  .object({
-    animalType: z.enum(["guide_dog", "hearing_dog", "emotional_support", "psychiatric", "other"]),
-    breed: z.string().max(100).optional(),
-    weightKg: z.number().int().positive().max(200).optional(),
-    notes: z.string().max(500).optional(),
-  })
-  .strict();
+const serviceAnimalSchema = z.object({
+  animalType: z.enum(['guide_dog', 'hearing_dog', 'emotional_support', 'psychiatric', 'other'] as const),
+  breed: z.string().max(100).optional(),
+  weightKg: z.number().int().positive().max(200).optional(),
+  notes: z.string().max(500).optional(),
+});
 
-const accessibilityPreferenceSchema = z
-  .object({
-    priorityBoarding: z.boolean().default(false),
-    extraLegroomPreferred: z.boolean().default(false),
-    bulkheadSeatRequired: z.boolean().default(false),
-    aisleChairRequired: z.boolean().default(false),
-    deafOrHardOfHearing: z.boolean().default(false),
-    blindOrLowVision: z.boolean().default(false),
-    cognitiveAssistance: z.boolean().default(false),
-    notes: z.string().max(1000).optional(),
-  })
-  .strict();
+const accessibilityPreferenceSchema = z.object({
+  priorityBoarding: z.boolean().default(false),
+  extraLegroomPreferred: z.boolean().default(false),
+  bulkheadSeatRequired: z.boolean().default(false),
+  aisleChairRequired: z.boolean().default(false),
+  deafOrHardOfHearing: z.boolean().default(false),
+  blindOrLowVision: z.boolean().default(false),
+  cognitiveAssistance: z.boolean().default(false),
+  notes: z.string().max(1000).optional(),
+});
 
-const specialAssistanceSchema = z
-  .object({
-    requiresWheelchair: z.boolean().default(false),
-    wheelchair: wheelchairSchema.optional(),
-    requiresMedicalOxygen: z.boolean().default(false),
-    medicalOxygen: medicalOxygenSchema.optional(),
-    specialMeal: z.boolean().default(false),
-    meal: specialMealSchema.optional(),
-    hasServiceAnimal: z.boolean().default(false),
-    serviceAnimal: serviceAnimalSchema.optional(),
-    accessibilityNeeds: accessibilityPreferenceSchema.optional(),
-    otherNeeds: z.string().max(2000).optional(),
-  })
-  .strict();
+const specialAssistanceSchema = z.object({
+  requiresWheelchair: z.boolean().default(false),
+  wheelchair: wheelchairSchema.optional(),
+  requiresMedicalOxygen: z.boolean().default(false),
+  medicalOxygen: medicalOxygenSchema.optional(),
+  specialMeal: z.boolean().default(false),
+  meal: specialMealSchema.optional(),
+  hasServiceAnimal: z.boolean().default(false),
+  serviceAnimal: serviceAnimalSchema.optional(),
+  accessibilityNeeds: accessibilityPreferenceSchema.optional(),
+  otherNeeds: z.string().max(2000).optional(),
+});
 
 router.put(
-  "/:id/passengers/:passengerId/special-assistance",
+  '/:id/passengers/:passengerId/special-assistance',
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
-  validateBody(specialAssistanceSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
-    const request = req.body as SpecialAssistanceRequest;
+    const parsed = specialAssistanceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError('Validation error', parsed.error.flatten());
+    }
+
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const booking = await bookingRepo.findOne({ where: { id: req.params.id } });
+    if (!booking) throw new NotFoundError('Booking not found');
+
+    const passengerRepo = AppDataSource.getRepository(Passenger);
+    const passenger = await passengerRepo.findOne({ where: { id: req.params.passengerId } });
+    if (!passenger) throw new NotFoundError('Passenger not found');
+
+    const request = parsed.data as SpecialAssistanceRequest;
     const validationErrors = specialAssistanceService.validateAssistanceRequest(request);
     if (validationErrors.length > 0) {
-      throw new BadRequestError("Invalid assistance request", validationErrors);
+      throw new BadRequestError('Invalid assistance request', validationErrors);
     }
 
     const result = await specialAssistanceService.updateAssistance(
@@ -914,29 +819,39 @@ router.put(
 );
 
 router.get(
-  "/:id/passengers/:passengerId/special-assistance",
+  '/:id/passengers/:passengerId/special-assistance',
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const { booking } = await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
     const passengerRepo = AppDataSource.getRepository(Passenger);
     const passenger = await passengerRepo.findOne({ where: { id: req.params.passengerId } });
-    if (!passenger || booking.passenger.id !== passenger.id) throw new NotFoundError("Passenger not found");
+    if (!passenger) throw new NotFoundError('Passenger not found');
 
     const result = await specialAssistanceService.getAssistance(passenger);
-    res.json({ success: true, data: result });
+
+    res.json({
+      success: true,
+      data: result,
+    });
   }),
 );
 
 router.post(
-  "/:id/passengers/:passengerId/special-assistance/validate",
+  '/:id/passengers/:passengerId/special-assistance/validate',
   requireAuth,
-  validateParams(bookingPassengerParamsSchema),
-  validateBody(specialAssistanceSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    await assertPassengerBelongsToBooking(req.params.id, req.params.passengerId, req);
-    const errors = specialAssistanceService.validateAssistanceRequest(req.body as SpecialAssistanceRequest);
-    res.json({ success: true, data: { valid: errors.length === 0, errors } });
+    const parsed = specialAssistanceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError('Validation error', parsed.error.flatten());
+    }
+
+    const errors = specialAssistanceService.validateAssistanceRequest(
+      parsed.data as SpecialAssistanceRequest,
+    );
+
+    res.json({
+      success: true,
+      data: { valid: errors.length === 0, errors },
+    });
   }),
 );
 
