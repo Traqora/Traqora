@@ -149,6 +149,11 @@ and are disabled in the example file.
 | `AMADEUS_CLIENT_SECRET` | String | (None) | Amadeus API Client Secret (optional). |
 | `AMADEUS_BASE_URL` | URL | (None) | Amadeus API Base URL. Use https://test.api.amadeus.com for development. |
 | `AMADEUS_TIMEOUT_MS` | Number | 30000 | Timeout for Amadeus API requests in milliseconds. |
+| `AMADEUS_DEADLINE_MS` | Number | 30000 | Total time budget in milliseconds for one supplier search, covering queueing, retries and backoff. Set AMADEUS_TIMEOUT_MS lower than this to leave room for a retry after a timeout. |
+| `AMADEUS_MAX_RETRIES` | Number | 2 | Retries after the first attempt for transient supplier failures (0-5). |
+| `AMADEUS_MAX_CONCURRENT_REQUESTS` | Number | 5 | Supplier requests in flight at once, per backend process. |
+| `AMADEUS_MAX_QUEUED_REQUESTS` | Number | 50 | Supplier requests allowed to wait for a slot, per backend process. Further requests are rejected with SUPPLIER_RATE_LIMITED. |
+| `AMADEUS_MAX_REQUESTS_PER_SECOND` | Number | 10 | Supplier requests started per second, per backend process. Use the account quota divided by the number of instances. |
 
 ## `packages/backend/env.example`
 
@@ -275,3 +280,8 @@ and are disabled in the example file.
 | `AMADEUS_CLIENT_SECRET` | String | (None) | Amadeus API Client Secret (optional). |
 | `AMADEUS_BASE_URL` | URL | (None) | Amadeus API Base URL. Use https://test.api.amadeus.com for development. |
 | `AMADEUS_TIMEOUT_MS` | Number | 30000 | Timeout for Amadeus API requests in milliseconds. |
+| `AMADEUS_DEADLINE_MS` | Number | 30000 | Total time budget in milliseconds for one supplier search, covering queueing, retries and backoff. Set AMADEUS_TIMEOUT_MS lower than this to leave room for a retry after a timeout. |
+| `AMADEUS_MAX_RETRIES` | Number | 2 | Retries after the first attempt for transient supplier failures (0-5). |
+| `AMADEUS_MAX_CONCURRENT_REQUESTS` | Number | 5 | Supplier requests in flight at once, per backend process. |
+| `AMADEUS_MAX_QUEUED_REQUESTS` | Number | 50 | Supplier requests allowed to wait for a slot, per backend process. Further requests are rejected with SUPPLIER_RATE_LIMITED. |
+| `AMADEUS_MAX_REQUESTS_PER_SECOND` | Number | 10 | Supplier requests started per second, per backend process. Use the account quota divided by the number of instances. |

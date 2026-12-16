@@ -16,7 +16,7 @@ describe('supplier outage behavior', () => {
     jest.restoreAllMocks();
   });
 
-  it('returns no offers during a supplier outage and resumes when the supplier recovers', async () => {
+  it('reports a supplier outage as an error and resumes when the supplier recovers', async () => {
     const offers = [{ id: 'offer-1' }];
     const get = jest
       .fn()
@@ -33,6 +33,7 @@ describe('supplier outage behavior', () => {
     const client = new AmadeusAnalyticsClient({
       clientId: 'test-client',
       clientSecret: 'test-secret',
+      retryOptions: { retries: 0 },
     });
     const search = {
       originLocationCode: 'LHR',
@@ -41,11 +42,13 @@ describe('supplier outage behavior', () => {
       adults: 1,
     };
 
-    await expect(client.searchFlights(search)).resolves.toEqual([]);
+    await expect(client.searchFlights(search)).rejects.toMatchObject({
+      code: 'SUPPLIER_UNAVAILABLE',
+    });
     await expect(client.searchFlights(search)).resolves.toEqual(offers);
     expect(logger.error).toHaveBeenCalledWith(
       'Amadeus flight search failed',
-      expect.objectContaining({ error: expect.stringContaining('ECONNREFUSED') }),
+      expect.objectContaining({ code: 'SUPPLIER_UNAVAILABLE', operation: 'searchFlights' }),
     );
     expect(get).toHaveBeenCalledTimes(2);
     expect(create).toHaveBeenCalledTimes(1);

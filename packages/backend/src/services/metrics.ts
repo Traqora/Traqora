@@ -454,6 +454,22 @@ export const recordSloLatency = (
   sloObservedLatency.observe({ operation }, durationSeconds);
 };
 
+// ============================================================================
+// Flight supplier metrics (#1044, #1046)
+// ============================================================================
+
+export const supplierAttemptsTotal = new Counter({
+  name: 'traqora_supplier_attempts_total',
+  help: 'Calls sent to a flight supplier, including retries, by outcome',
+  labelNames: ['supplier', 'operation', 'outcome'],
+  registers: [register],
+});
+
+/** `outcome` is "success" or a SupplierErrorCode. */
+export const recordSupplierAttempt = (supplier: string, operation: string, outcome: string) => {
+  supplierAttemptsTotal.inc({ supplier, operation, outcome });
+};
+
 // Update uptime every 10 seconds
 const uptimeInterval = setInterval(updateUptimeMetric, 10000);
 uptimeInterval.unref?.();
