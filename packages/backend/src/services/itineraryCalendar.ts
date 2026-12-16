@@ -1,14 +1,8 @@
 import type { Booking } from '../db/entities/Booking';
-
-const AIRPORT_TIMEZONES: Record<string, string> = {
-  ABV: 'Africa/Lagos', ACC: 'Africa/Accra', CPT: 'Africa/Johannesburg', KAN: 'Africa/Lagos', LOS: 'Africa/Lagos', NBO: 'Africa/Nairobi',
-  CDG: 'Europe/Paris', FRA: 'Europe/Berlin', LHR: 'Europe/London',
-  DXB: 'Asia/Dubai', HND: 'Asia/Tokyo', SYD: 'Australia/Sydney',
-  JFK: 'America/New_York', LAX: 'America/Los_Angeles', ORD: 'America/Chicago', MIA: 'America/New_York', SFO: 'America/Los_Angeles', LAS: 'America/Los_Angeles', SEA: 'America/Los_Angeles', DEN: 'America/Denver', YYZ: 'America/Toronto',
-};
+import { airportTimeZone } from '../utils/airportTimezones';
 
 export function airportTimezone(airport: string): string {
-  return AIRPORT_TIMEZONES[airport.toUpperCase()] ?? 'UTC';
+  return airportTimeZone(airport) ?? 'UTC';
 }
 
 function escapeText(value: string): string {
