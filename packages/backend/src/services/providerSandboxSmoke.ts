@@ -100,15 +100,22 @@ function extractAccessToken(data: unknown): string | null {
   return typeof token === "string" && token.length > 0 ? token : null;
 }
 
-function firstOffer(data: unknown): { id: string } | null {
-  const offers = (data as { data?: unknown } | null | undefined)?.data;
-  const offer = Array.isArray(offers) ? offers[0] : null;
-  return typeof offer?.id === "string" && offer.id ? offer : null;
+interface SearchPayload {
+  data?: { id?: unknown }[];
+}
+
+interface LookupPayload {
+  data?: { flightOffers?: { price?: { grandTotal?: unknown } }[] };
+}
+
+function firstOffer(data: unknown): { id?: unknown } | null {
+  const offers = (data as SearchPayload | null | undefined)?.data;
+  const offer = Array.isArray(offers) ? offers[0] : undefined;
+  return offer && typeof offer.id === "string" && offer.id ? offer : null;
 }
 
 function lookupLooksValid(data: unknown): boolean {
-  const offers = (data as { data?: { flightOffers?: unknown } } | null | undefined)?.data
-    ?.flightOffers;
+  const offers = (data as LookupPayload | null | undefined)?.data?.flightOffers;
   return Array.isArray(offers) && Number(offers[0]?.price?.grandTotal) > 0;
 }
 
