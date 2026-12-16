@@ -1,4 +1,5 @@
 import {
+  HttpResponse,
   ProviderSandboxConfig,
   SmokeHttpClient,
   amadeusSandboxFromEnv,
@@ -26,19 +27,96 @@ describe("provider sandbox smoke (#916)", () => {
     expect(http).not.toHaveBeenCalled();
   });
 
-  it("authenticates and accepts a minimal search payload", async () => {
-    const http: SmokeHttpClient = jest.fn(async (method) => {
-      if (method === "POST") {
+  /** Sandbox double; `overrides` replaces the response of individual endpoints. */
+  function sandbox(overrides: { search?: HttpResponse; lookup?: HttpResponse } = {}) {
+    return jest.fn<Promise<HttpResponse>, Parameters<SmokeHttpClient>>(async (_method, url) => {
+      if (url.endsWith("/oauth2/token")) {
         return { status: 200, data: { access_token: "tok_abc" } };
       }
-      return { status: 200, data: { data: [{ id: "offer-1" }] } };
+      if (url.endsWith("/pricing")) {
+        return (
+          overrides.lookup ?? {
+            status: 200,
+            data: { data: { flightOffers: [{ id: "offer-1", price: { grandTotal: "199.00" } }] } },
+          }
+        );
+      }
+      return overrides.search ?? { status: 200, data: { data: [{ id: "offer-1", source: "GDS" }] } };
     });
+  }
+
+  it("authenticates, searches, then looks up the returned offer", async () => {
+    const http = sandbox();
 
     const result = await smokeCheckProvider(configured, http);
-    expect(result.success).toBe(true);
-    expect(result.authenticated).toBe(true);
-    expect(result.searchOk).toBe(true);
-    expect(result.attempts).toBe(2);
+    expect(result).toEqual({
+      provider: "amadeus",
+      skipped: false,
+      success: true,
+      authenticated: true,
+      searchOk: true,
+      lookupOk: true,
+      attempts: 3,
+    });
+    expect(JSON.parse(http.mock.calls[2][2].body as string).data.flightOffers).toEqual([
+      { id: "offer-1", source: "GDS" },
+    ]);
+  });
+
+  it("only calls the token, search and pricing endpoints (#1047)", async () => {
+    const http = sandbox();
+    await smokeCheckProvider(configured, http);
+
+    expect(http.mock.calls.map(([method, url]) => `${method} ${new URL(url).pathname}`)).toEqual([
+      "POST /v1/security/oauth2/token",
+      "GET /v2/shopping/flight-offers",
+      "POST /v1/shopping/flight-offers/pricing",
+    ]);
+  });
+
+  it("searches a future departure date", async () => {
+    const http = sandbox();
+    await smokeCheckProvider(configured, http);
+
+    const date = new URL(http.mock.calls[1][1]).searchParams.get("departureDate") as string;
+    expect(Date.parse(date)).toBeGreaterThan(Date.now());
+  });
+
+  it.each([
+    "https://api.amadeus.com",
+    "http://test.api.amadeus.com",
+    "https://test.api.amadeus.com.example.com",
+    "not a url",
+  ])("sends nothing to the non-sandbox URL %s", async (baseUrl) => {
+    const http = sandbox();
+    const result = await smokeCheckProvider({ ...configured, baseUrl }, http);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("not a known supplier sandbox");
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it("fails when the search has no offer to look up", async () => {
+    const result = await smokeCheckProvider(
+      configured,
+      sandbox({ search: { status: 200, data: { data: [] } } }),
+    );
+    expect(result).toMatchObject({ success: false, searchOk: false, attempts: 3 });
+    expect(result.error).toBe("Search returned no usable offer");
+  });
+
+  it.each([
+    [{ status: 500, data: {} }, "Offer lookup failed with status 500"],
+    [{ status: 200, data: { data: { flightOffers: [] } } }, "Offer lookup returned no usable offer"],
+  ])("retries a failed offer lookup once, then fails", async (lookup, error) => {
+    const result = await smokeCheckProvider(configured, sandbox({ lookup }));
+    expect(result).toMatchObject({
+      success: false,
+      searchOk: true,
+      lookupOk: false,
+      attempts: 4,
+      error,
+    });
   });
 
   it("fails authentication without logging secrets", async () => {

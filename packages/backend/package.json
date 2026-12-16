@@ -21,6 +21,7 @@
     "typeorm:cli": "ts-node ./node_modules/typeorm/cli.js -d src/db/dataSource.ts",
     "migration:run": "npm run typeorm:cli migration:run",
     "migration:revert": "npm run typeorm:cli migration:revert",
+    "smoke:providers": "ts-node --transpile-only --project tsconfig.json scripts/run-provider-sandbox-smoke.ts",
     "db:seed": "ts-node -r dotenv/config src/db/seeds/seeder.ts",
     "db:seed:staging": "ts-node -r dotenv/config src/db/seeds/seedStaging.ts"
   },
