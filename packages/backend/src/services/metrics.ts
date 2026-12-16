@@ -415,6 +415,45 @@ export const recordCacheOperation = (
   cacheOperationDuration.observe(labels, durationSeconds);
 };
 
+// ============================================================================
+// SLO Metrics (issue #593)
+// ============================================================================
+
+/** Latency targets in seconds. Keep in sync with monitoring/prometheus/slo-rules.yml. */
+export const SLO_TARGETS = {
+  search: 2,
+  booking: 300,
+  refund: 3600,
+} as const;
+
+export type SloOperation = keyof typeof SLO_TARGETS;
+
+export const sloEventsTotal = new Counter({
+  name: 'traqora_slo_events_total',
+  help: 'SLO events classified good or bad against the latency target',
+  labelNames: ['operation', 'result'],
+  registers: [register],
+});
+
+export const sloObservedLatency = new Histogram({
+  name: 'traqora_slo_observed_latency_seconds',
+  help: 'Observed latency of SLO-measured operations in seconds',
+  labelNames: ['operation'],
+  buckets: [0.1, 0.5, 1, 2, 5, 10, 30, 60, 300, 900, 3600, 7200],
+  registers: [register],
+});
+
+/** Records one SLO event. A failed operation is bad however fast it was. */
+export const recordSloLatency = (
+  operation: SloOperation,
+  durationSeconds: number,
+  succeeded = true
+) => {
+  const good = succeeded && durationSeconds <= SLO_TARGETS[operation];
+  sloEventsTotal.inc({ operation, result: good ? 'good' : 'bad' });
+  sloObservedLatency.observe({ operation }, durationSeconds);
+};
+
 // Update uptime every 10 seconds
 const uptimeInterval = setInterval(updateUptimeMetric, 10000);
 uptimeInterval.unref?.();
