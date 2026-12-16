@@ -27,6 +27,8 @@ interface AmadeusConfig {
   retryOptions?: RetryOptions;
 }
 
+export type AmadeusTravelClass = 'ECONOMY' | 'PREMIUM_ECONOMY' | 'BUSINESS' | 'FIRST';
+
 interface AmadeusTokenResponse {
   type: string;
   username: string;
@@ -148,7 +150,10 @@ export class AmadeusAnalyticsClient {
   }
 
   /**
-   * Search for flights
+   * Search for flights.
+   *
+   * Failures are logged and reported as an empty list unless `throwOnError` is
+   * set, which callers need when "no offers" and "supplier down" must differ.
    */
   async searchFlights(params: {
     originLocationCode: string;
@@ -156,6 +161,14 @@ export class AmadeusAnalyticsClient {
     departureDate: string;
     adults: number;
     max?: number;
+    travelClass?: AmadeusTravelClass;
+    nonStop?: boolean;
+    /** Whole units of `currencyCode`, per traveler. */
+    maxPrice?: number;
+    /** Comma-separated IATA airline codes. */
+    includedAirlineCodes?: string;
+    currencyCode?: string;
+    throwOnError?: boolean;
   }): Promise<AmadeusFlightData[]> {
     try {
       const token = await this.authenticate();
@@ -171,6 +184,12 @@ export class AmadeusAnalyticsClient {
             departureDate: params.departureDate,
             adults: params.adults,
             max: params.max || 50,
+            // axios drops undefined params, so unset filters are not sent.
+            travelClass: params.travelClass,
+            nonStop: params.nonStop,
+            maxPrice: params.maxPrice,
+            includedAirlineCodes: params.includedAirlineCodes,
+            currencyCode: params.currencyCode,
           },
           headers: {
             Authorization: `Bearer ${token}`,
@@ -191,6 +210,7 @@ export class AmadeusAnalyticsClient {
         error: error instanceof AxiosError ? error.message : String(error),
         params,
       });
+      if (params.throwOnError) throw error;
       return [];
     }
   }

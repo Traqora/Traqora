@@ -20,6 +20,17 @@ later providers are not invoked for that call. No retries happen *within* a
 provider — each provider owns its own retry policy; the chain only switches
 sources.
 
+### How a search maps to Amadeus (#1042)
+
+- Cabin, nonstop-only, maximum price and airline filters are sent to Amadeus.
+  Minimum price, maximum duration, other stop counts and sorting are applied to
+  the response, using up to 250 offers.
+- Prices are requested in USD and reported per traveler. Offers in another
+  currency are dropped.
+- Airports must have a [canonical record](./CANONICAL_AIRPORTS.md).
+- An Amadeus failure now counts as a failed attempt. Previously it looked like a
+  successful search with no flights.
+
 ## What you will see in logs
 
 - Normal single-provider success → `Flight provider succeeded` (debug).
