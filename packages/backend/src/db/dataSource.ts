@@ -12,6 +12,7 @@ import { AdminUser } from "./entities/AdminUser";
 import { AdminAuditLog } from "./entities/AdminAuditLog";
 import { Refund } from "./entities/Refund";
 import { User } from "./entities/User";
+import { SupplierOffer } from "./entities/SupplierOffer";
 
 const isTest = process.env.NODE_ENV === "test";
 
@@ -33,7 +34,7 @@ export const AppDataSource = new DataSource(
         AdminAuditLog,
         Refund,
         User,
-
+        SupplierOffer,
       ],
       logging: false,
     }
@@ -53,7 +54,7 @@ export const AppDataSource = new DataSource(
         AdminAuditLog,
         Refund,
         User,
-
+        SupplierOffer,
       ],
       migrations: [__dirname + "/migrations/*.{js,ts}"],
       ssl:

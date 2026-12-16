@@ -64,6 +64,16 @@ export class Booking {
   @Column({ type: 'text', nullable: true })
   lastError?: string | null;
 
+  /** Supplier's offer id, copied from the stored offer (#914). */
+  @Index()
+  @Column({ type: 'varchar', length: 256, nullable: true })
+  providerOfferId?: string | null;
+
+  /** Stored supplier offer this booking was made from (#1050). */
+  @Index()
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'varchar' : 'uuid', nullable: true })
+  supplierOfferId?: string | null;
+
   @CreateDateColumn({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz' })
   createdAt!: Date;
 

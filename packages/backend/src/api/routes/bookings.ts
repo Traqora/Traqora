@@ -23,6 +23,7 @@ import {
   mapPassengerToRequest,
 } from "../../services/specialAssistanceService";
 import type { SpecialAssistanceRequest } from "../../types/specialAssistance";
+import { AppError } from "../../services/ErrorHandlingService";
 import { bookingRateLimit, excludingPaths } from "../../middleware/rate-limit-tiers";
 
 const router = Router();
@@ -98,6 +99,8 @@ const correctionRejectionSchema = z.object({
 const createBookingSchema = z.object({
   flightId: z.string().uuid(),
   passenger: passengerSchema,
+  // Offer identifiers and prices are never accepted from the client (#1050).
+  offerRef: z.string().uuid().optional(),
 });
 
 import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
@@ -120,6 +123,7 @@ router.post(
       flightId: parsed.data.flightId,
       passenger: parsed.data.passenger,
       walletAddress: req.user?.walletAddress,
+      ...(parsed.data.offerRef && { offerRef: parsed.data.offerRef }),
     });
 
     const bookingRepo = AppDataSource.getRepository(Booking);
@@ -158,6 +162,7 @@ router.post(
         passenger: parsed.data.passenger,
         idempotencyKey: idempotencyKeyHeader,
         walletAddress: req.user?.walletAddress,
+        offerRef: parsed.data.offerRef,
       });
 
       // Update idempotency key with resource ID
@@ -171,6 +176,9 @@ router.post(
     } catch (error: any) {
       logger.error("Booking creation failed", { error: error.message });
       
+      if (error instanceof AppError) {
+        throw error;
+      }
       if (error.message === "Flight not found") {
         throw new NotFoundError(error.message);
       }

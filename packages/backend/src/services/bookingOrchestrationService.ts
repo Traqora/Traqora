@@ -23,6 +23,7 @@ import type {
 } from "./fareRulesService";
 import { getWebSocketServer } from "../websockets/server";
 import { executeIdempotentOperation, hashObject } from "./idempotency";
+import { supplierOfferStore } from "./supplierOfferStore";
 
 // ── Booking cancel policy engine (#785) ────────────────────────────────────
 //
@@ -291,11 +292,14 @@ export class BookingOrchestrationService {
     };
     idempotencyKey: string;
     walletAddress?: string;
+    /** `offerRef` from search. Offer details are always read from storage. */
+    offerRef?: string;
   }): Promise<Booking> {
     const requestHash = hashObject({
       flightId: params.flightId,
       passenger: params.passenger,
       walletAddress: params.walletAddress,
+      ...(params.offerRef && { offerRef: params.offerRef }),
     });
 
     const { result: booking, isCached } = await executeIdempotentOperation(
@@ -310,6 +314,11 @@ export class BookingOrchestrationService {
           });
           if (!flight) throw new Error("Flight not found");
           if (flight.seatsAvailable <= 0) throw new Error("Flight sold out");
+
+          // Verified before a seat is taken, so a bad reference holds nothing.
+          const offer = params.offerRef
+            ? await supplierOfferStore.requireForFlight(params.offerRef, flight)
+            : null;
 
           const updated = await this.flightRepo
             .createQueryBuilder()
@@ -344,6 +353,10 @@ export class BookingOrchestrationService {
               status: "onchain_submitted",
               amountCents: flight.priceCents,
               sorobanTxHash: result.txHash,
+              ...(offer && {
+                supplierOfferId: offer.id,
+                providerOfferId: offer.providerOfferId,
+              }),
             });
 
             const savedBooking = await this.bookingRepo.save(booking);
