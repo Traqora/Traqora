@@ -1,3 +1,4 @@
+import { BadRequestError } from '../utils/errors';
 import { logger } from '../utils/logger';
 
 export interface ConversionResult {
@@ -76,8 +77,24 @@ export class CurrencyService {
     return CurrencyService.SUPPORTED_CURRENCIES;
   }
 
+  public static isSupportedCurrency(code: string): boolean {
+    const normalized = String(code ?? '').trim().toUpperCase();
+    return (CurrencyService.SUPPORTED_CURRENCIES as readonly string[]).includes(normalized);
+  }
+
+  public static assertSupportedCurrency(code: string): string {
+    const normalized = String(code ?? '').trim().toUpperCase();
+    if (!CurrencyService.isSupportedCurrency(normalized)) {
+      throw new BadRequestError(`Unsupported currency: ${normalized || String(code)}`, {
+        code: 'UNSUPPORTED_CURRENCY',
+        supportedCurrencies: CurrencyService.SUPPORTED_CURRENCIES,
+      });
+    }
+    return normalized;
+  }
+
   public async getRates(baseCurrency: string = 'USD'): Promise<Record<string, number>> {
-    const base = baseCurrency.toUpperCase();
+    const base = CurrencyService.assertSupportedCurrency(baseCurrency);
     const cached = this.cache.get(base);
     const now = Date.now();
     
@@ -144,15 +161,8 @@ export class CurrencyService {
     from: string,
     to: string,
   ): Promise<ConversionResult> {
-    const fromCurrency = from.toUpperCase();
-    const toCurrency = to.toUpperCase();
-
-    if (!CurrencyService.SUPPORTED_CURRENCIES.includes(fromCurrency as any)) {
-      throw new Error(`Unsupported currency: ${fromCurrency}`);
-    }
-    if (!CurrencyService.SUPPORTED_CURRENCIES.includes(toCurrency as any)) {
-      throw new Error(`Unsupported currency: ${toCurrency}`);
-    }
+    const fromCurrency = CurrencyService.assertSupportedCurrency(from);
+    const toCurrency = CurrencyService.assertSupportedCurrency(to);
 
     if (fromCurrency === toCurrency) {
       const fee = this.calculateConversionFee(amount, fromCurrency, toCurrency);
