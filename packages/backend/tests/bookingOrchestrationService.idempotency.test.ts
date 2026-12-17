@@ -1,5 +1,7 @@
 import { BookingOrchestrationService } from '../src/services/bookingOrchestrationService';
 import { ConflictError } from '../src/utils/errors';
+import { supplierOfferStore } from '../src/services/supplierOfferStore';
+import type { SupplierOffer } from '../src/db/entities/SupplierOffer';
 
 jest.mock('../src/db/dataSource', () => ({
   AppDataSource: {
@@ -178,6 +180,42 @@ describe('BookingOrchestrationService - Idempotency', () => {
     expect(booking).toBeDefined();
     expect(booking.idempotencyKey).toBe('idem-key-1');
     expect(booking.status).toBe('onchain_submitted');
+  });
+
+  describe('supplier offer reference (#1050)', () => {
+    const { signAndSubmitCreateBooking } = require('../src/services/soroban');
+    const request = {
+      flightId: 'flight-1',
+      passenger: mockPassenger,
+      idempotencyKey: 'idem-offer',
+      offerRef: 'offer-ref-1',
+    };
+
+    beforeEach(() => signAndSubmitCreateBooking.mockResolvedValue({ txHash: 'tx-hash-123' }));
+    afterEach(() => jest.restoreAllMocks());
+
+    it('copies the identifier from the stored offer', async () => {
+      const requireForFlight = jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockResolvedValue({ id: 'offer-ref-1', providerOfferId: 'AMA-7' } as SupplierOffer);
+
+      const booking = await service.createBooking(request);
+
+      expect(requireForFlight).toHaveBeenCalledWith('offer-ref-1', mockFlight);
+      expect(booking).toMatchObject({ supplierOfferId: 'offer-ref-1', providerOfferId: 'AMA-7' });
+    });
+
+    it('holds no seat and submits nothing when the offer is rejected', async () => {
+      flightRepo.createQueryBuilder.mockClear();
+      signAndSubmitCreateBooking.mockClear();
+      jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockRejectedValue(new ConflictError('Flight offer does not match the selected flight'));
+
+      await expect(service.createBooking(request)).rejects.toThrow(/does not match/);
+      expect(flightRepo.createQueryBuilder).not.toHaveBeenCalled();
+      expect(signAndSubmitCreateBooking).not.toHaveBeenCalled();
+    });
   });
 
   it('returns cached booking on duplicate idempotency key with same payload', async () => {
