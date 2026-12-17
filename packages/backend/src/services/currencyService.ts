@@ -1,6 +1,8 @@
 import { BadRequestError } from '../utils/errors';
 import { logger } from '../utils/logger';
 
+export type ExchangeRateSource = 'exchangerate-api' | 'fallback' | 'identity';
+
 export interface ConversionResult {
   amount: number;
   from: string;
@@ -11,12 +13,19 @@ export interface ConversionResult {
   timestamp: Date;
   rateAge?: number; // milliseconds since rate was fetched
   isStale?: boolean; // whether rate exceeded staleness threshold
+  /** Origin of the exchange rate used for conversion (#1081). */
+  source?: ExchangeRateSource;
+  /** ISO-8601 timestamp when the underlying exchange rate was fetched (#1081). */
+  rateTimestamp?: string;
+  /** Maximum acceptable rate age in milliseconds (#1081). */
+  maxAcceptableAgeMs?: number;
 }
 
 interface RateCache {
   rates: Record<string, number>;
   timestamp: number;
   fetchedAt: number; // Track when the rate was actually fetched from API
+  source: Exclude<ExchangeRateSource, 'identity'>;
 }
 
 export interface RoundsPolicy {
@@ -115,15 +124,56 @@ export class CurrencyService {
         }
       }
       const fetchedAt = Date.now();
-      this.cache.set(base, { rates: filtered, timestamp: fetchedAt, fetchedAt });
+      this.cache.set(base, {
+        rates: filtered,
+        timestamp: fetchedAt,
+        fetchedAt,
+        source: 'exchangerate-api',
+      });
       return filtered;
     } catch (error) {
       logger.warn('Failed to fetch exchange rates, using fallback', { error, base });
       const fallback = this.computeFallbackRates(base);
       const fetchedAt = Date.now();
-      this.cache.set(base, { rates: fallback, timestamp: fetchedAt, fetchedAt });
+      this.cache.set(base, {
+        rates: fallback,
+        timestamp: fetchedAt,
+        fetchedAt,
+        source: 'fallback',
+      });
       return fallback;
     }
+  }
+
+  /**
+   * Return source and freshness metadata for the currently cached rate set (#1081).
+   */
+  public getRateMetadata(baseCurrency: string = 'USD'): {
+    source: ExchangeRateSource;
+    rateTimestamp: string;
+    rateAgeMs: number;
+    maxAcceptableAgeMs: number;
+    isStale: boolean;
+  } {
+    const base = CurrencyService.assertSupportedCurrency(baseCurrency);
+    const entry = this.cache.get(base);
+    if (!entry) {
+      return {
+        source: 'fallback',
+        rateTimestamp: new Date().toISOString(),
+        rateAgeMs: 0,
+        maxAcceptableAgeMs: this.staleThresholdMs,
+        isStale: false,
+      };
+    }
+    const rateAgeMs = this.getRateAge(entry.fetchedAt);
+    return {
+      source: entry.source,
+      rateTimestamp: new Date(entry.fetchedAt).toISOString(),
+      rateAgeMs,
+      maxAcceptableAgeMs: this.staleThresholdMs,
+      isStale: this.isRateStale(entry.fetchedAt),
+    };
   }
 
   /**
@@ -166,6 +216,7 @@ export class CurrencyService {
 
     if (fromCurrency === toCurrency) {
       const fee = this.calculateConversionFee(amount, fromCurrency, toCurrency);
+      const now = new Date();
       return {
         amount,
         from: fromCurrency,
@@ -173,9 +224,12 @@ export class CurrencyService {
         rate: 1,
         fee,
         total: this.roundAmount(amount + fee, toCurrency),
-        timestamp: new Date(),
+        timestamp: now,
         rateAge: 0,
         isStale: false,
+        source: 'identity',
+        rateTimestamp: now.toISOString(),
+        maxAcceptableAgeMs: this.staleThresholdMs,
       };
     }
 
@@ -188,6 +242,8 @@ export class CurrencyService {
     const cacheEntry = this.cache.get(fromCurrency);
     const rateAge = cacheEntry ? this.getRateAge(cacheEntry.fetchedAt) : 0;
     const isStale = cacheEntry ? this.isRateStale(cacheEntry.fetchedAt) : false;
+    const source: ExchangeRateSource = cacheEntry?.source ?? 'fallback';
+    const rateTimestamp = new Date(cacheEntry?.fetchedAt ?? Date.now()).toISOString();
 
     if (isStale) {
       logger.warn('Using stale exchange rate', { 
@@ -195,6 +251,7 @@ export class CurrencyService {
         to: toCurrency, 
         rateAge,
         staleThreshold: this.staleThresholdMs,
+        source,
       });
     }
 
@@ -212,6 +269,9 @@ export class CurrencyService {
       timestamp: new Date(),
       rateAge,
       isStale,
+      source,
+      rateTimestamp,
+      maxAcceptableAgeMs: this.staleThresholdMs,
     };
   }
 
