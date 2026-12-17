@@ -13,6 +13,7 @@
 import { FlightSearchService } from './flightSearchService';
 import { EnrichedFlight, FlightSearchCriteria } from '../types/flight';
 import { FlightSearchOptions } from './offchainFlightDataProvider';
+import { assertValidItinerarySegments } from './itinerarySegments';
 import { logger } from '../utils/logger';
 
 export const MAX_SEGMENTS = 5;
@@ -100,6 +101,10 @@ export class FlexibleSearchService {
     if (criteria.segments.length > MAX_SEGMENTS) {
       throw new Error(`Multi-city search supports at most ${MAX_SEGMENTS} segments`);
     }
+
+    // Reject malformed segments up front: bad airports, impossible dates,
+    // or a leg that departs before the previous one arrives.
+    assertValidItinerarySegments(criteria.segments, 'search');
 
     logger.debug('flexible_search: multi-city query', { segmentCount: criteria.segments.length });
 

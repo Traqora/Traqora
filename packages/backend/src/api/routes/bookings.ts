@@ -25,6 +25,7 @@ import {
 import type { SpecialAssistanceRequest } from "../../types/specialAssistance";
 import { AppError } from "../../services/ErrorHandlingService";
 import { bookingRateLimit, excludingPaths } from "../../middleware/rate-limit-tiers";
+import { supplierOfferStore } from "../../services/supplierOfferStore";
 
 const router = Router();
 
@@ -101,6 +102,8 @@ const createBookingSchema = z.object({
   passenger: passengerSchema,
   // Offer identifiers and prices are never accepted from the client (#1050).
   offerRef: z.string().uuid().optional(),
+  // Traveler's explicit acceptance of a repriced total (#917).
+  repriceAccepted: z.boolean().optional(),
 });
 
 import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
@@ -124,6 +127,9 @@ router.post(
       passenger: parsed.data.passenger,
       walletAddress: req.user?.walletAddress,
       ...(parsed.data.offerRef && { offerRef: parsed.data.offerRef }),
+      ...(parsed.data.repriceAccepted !== undefined && {
+        repriceAccepted: parsed.data.repriceAccepted,
+      }),
     });
 
     const bookingRepo = AppDataSource.getRepository(Booking);
@@ -163,6 +169,7 @@ router.post(
         idempotencyKey: idempotencyKeyHeader,
         walletAddress: req.user?.walletAddress,
         offerRef: parsed.data.offerRef,
+        repriceAccepted: parsed.data.repriceAccepted,
       });
 
       // Update idempotency key with resource ID
@@ -218,6 +225,13 @@ router.post(
 
     if (booking.status !== "paid" && booking.status !== "onchain_pending") {
       throw new ConflictError("Booking not ready for on-chain submission");
+    }
+
+    // Offer expiration is enforced again at the payment/submission boundary:
+    // an offer that was live at booking creation may have expired while the
+    // traveler completed payment (#918).
+    if (booking.supplierOfferId) {
+      await supplierOfferStore.requireActive(booking.supplierOfferId);
     }
 
     booking.status = "onchain_pending";

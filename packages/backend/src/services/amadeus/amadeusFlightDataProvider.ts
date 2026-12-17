@@ -57,6 +57,7 @@ import { OffchainFlightDataProvider } from '../offchainFlightDataProvider';
 import { airportLocalToInstant, findAirport, requireAirport } from '../airports/airportRegistry';
 import { resolveSegmentCarriers } from '../carrierIdentity';
 import { retainSegmentFareAndCabin } from '../flightOfferSegments';
+import { validateOfferSegments } from '../itinerarySegments';
 import { SupplierOfferStore, supplierOfferStore } from '../supplierOfferStore';
 import { AmadeusAnalyticsClient, AmadeusTravelClass } from './amadeusClient';
 import { FlightSearchOptions, OffchainFlightDataProvider } from '../offchainFlightDataProvider';
@@ -159,6 +160,13 @@ export function mapAmadeusOfferToFlight(offer: AmadeusFlightData): Flight | null
   const departure = origin && airportLocalToInstant(departureLocal, origin);
   const price = pricePerTraveler(offer);
   if (!departure || !(price > 0)) {
+    return null;
+  }
+
+  // Skip offers whose segments are structurally broken (bad IATA codes,
+  // arrival before departure, non-connecting legs) rather than booking
+  // against an itinerary we cannot represent faithfully.
+  if (validateOfferSegments(itinerary.segments).length > 0) {
     return null;
   }
 
