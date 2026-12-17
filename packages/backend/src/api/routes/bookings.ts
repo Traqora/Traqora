@@ -106,7 +106,14 @@ const createBookingSchema = z.object({
   repriceAccepted: z.boolean().optional(),
 });
 
-import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
+const createValidatedOfferBookingSchema = z.object({
+  flightId: z.string().uuid(),
+  passenger: passengerSchema,
+  offerRef: z.string().uuid(),
+  repriceAccepted: z.boolean().optional(),
+});
+
+import { BadRequestError, NotFoundError, ConflictError, InternalServerError, UnauthorizedError } from "../../utils/errors";
 
 router.post(
   "/",
@@ -191,6 +198,79 @@ router.post(
       }
       throw new ConflictError(error.message || "Booking failed");
     }
+  }),
+);
+
+router.post(
+  "/from-offer",
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.user?.walletAddress) {
+      throw new UnauthorizedError("Authenticated traveler wallet is required");
+    }
+
+    const parsed = createValidatedOfferBookingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
+    const idempotencyKeyHeader = req.header("Idempotency-Key");
+    if (!idempotencyKeyHeader || idempotencyKeyHeader.length > 128) {
+      throw new BadRequestError("Idempotency-Key header is required and must be at most 128 characters");
+    }
+
+    const requestHash = hashObject({
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
+      walletAddress: req.user.walletAddress,
+      offerRef: parsed.data.offerRef,
+      ...(parsed.data.repriceAccepted !== undefined && {
+        repriceAccepted: parsed.data.repriceAccepted,
+      }),
+    });
+
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const idempotencyRepo = AppDataSource.getRepository(IdempotencyKey);
+
+    const idem = await getOrCreateIdempotencyKey({
+      key: idempotencyKeyHeader,
+      method: "POST",
+      path: "/api/v1/bookings/from-offer",
+      requestHash,
+    });
+
+    if (
+      idem.method !== "POST" ||
+      idem.path !== "/api/v1/bookings/from-offer" ||
+      idem.requestHash !== requestHash
+    ) {
+      throw new ConflictError("Idempotency key reuse with different request");
+    }
+
+    if (idem.resourceId) {
+      const existing = await bookingRepo.findOne({ where: { id: idem.resourceId } });
+      if (existing) {
+        return res.status(200).json({ success: true, data: existing, idempotent: true });
+      }
+    }
+
+    const orchestrationService = new BookingOrchestrationService();
+    const booking = await orchestrationService.createPendingBookingFromValidatedOffer({
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
+      idempotencyKey: idempotencyKeyHeader,
+      walletAddress: req.user.walletAddress,
+      offerRef: parsed.data.offerRef,
+      repriceAccepted: parsed.data.repriceAccepted,
+    });
+
+    idem.resourceId = booking.id;
+    await idempotencyRepo.save(idem);
+
+    return res.status(201).json({
+      success: true,
+      data: booking,
+    });
   }),
 );
 
