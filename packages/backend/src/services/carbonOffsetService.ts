@@ -6,6 +6,11 @@ import { OffsetProject, OffsetProjectType } from '../db/entities/OffsetProject';
 import { Flight } from '../db/entities/Flight';
 import { logger } from '../utils/logger';
 import { BadRequestError, NotFoundError } from '../utils/errors';
+import {
+  DEFAULT_EMISSIONS_METHODOLOGY_VERSION,
+  buildEmissionsMetadata,
+  resolveEmissionsMethodology,
+} from './emissionsMethodology';
 
 export interface CarbonFootprint {
   flightId: string;
@@ -13,6 +18,9 @@ export interface CarbonFootprint {
   cabinClassFactor: number;
   distanceKm: number;
   calculationMethod: string;
+  methodologyVersion: string;
+  methodologySource: string;
+  calculatedAt: string;
 }
 
 export interface OffsetCost {
@@ -166,25 +174,32 @@ export class CarbonOffsetService {
   async calculateFlightFootprint(
     flightId: string,
     cabinClass: string = 'economy',
+    methodologyVersion: string = DEFAULT_EMISSIONS_METHODOLOGY_VERSION,
   ): Promise<CarbonFootprint> {
     const flight = await this.flightRepo.findOne({ where: { id: flightId } });
     if (!flight) throw new NotFoundError('Flight not found');
 
-    const cabinClassFactor = CABIN_CLASS_FACTORS[cabinClass] ?? 1;
+    const methodology = resolveEmissionsMethodology(methodologyVersion);
+    const cabinClassFactor =
+      methodology.cabinClassFactors[cabinClass] ??
+      CABIN_CLASS_FACTORS[cabinClass] ??
+      1;
 
     const distanceKm = this.estimateDistance(
       flight.fromAirport,
       flight.toAirport,
     );
 
-    const totalCO2kg = Math.round(distanceKm * EMISSIONS_PER_KM_KG * cabinClassFactor);
+    const totalCO2kg = Math.round(
+      distanceKm * methodology.emissionsPerKmKg * cabinClassFactor,
+    );
 
     return {
       flightId,
       totalCO2kg,
       cabinClassFactor,
       distanceKm,
-      calculationMethod: 'ICAO_CARBON_EMISSIONS_CALCULATOR_V2',
+      ...buildEmissionsMetadata(methodology),
     };
   }
 
