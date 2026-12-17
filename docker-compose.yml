@@ -90,7 +90,7 @@ services:
       - HORIZON_URL=http://stellar:8000
       - SOROBAN_RPC_URL=http://stellar:8000/soroban/rpc
       - STELLAR_NETWORK=standalone
-      - JWT_SECRET=dev-secret-key
+      - JWT_SECRET=${JWT_SECRET:-local-development-jwt-secret-change-before-deployment}
     ports:
       - "3001:3001"
     depends_on:

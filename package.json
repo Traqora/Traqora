@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Traqora - Stellar blockchain travel booking platform",
   "private": true,
+  "packageManager": "npm@10.8.2",
   "workspaces": [
     "packages/*"
   ],
@@ -16,7 +17,8 @@
     "lint:pr-template": "node scripts/lint-pr-template.js",
     "test:pr-template": "jest scripts/__tests__/lint-pr-template.test.js",
     "typecheck": "npm run typecheck --workspaces",
-    "test:scripts": "bash scripts/tests/network-guard.test.sh && node --test scripts/__tests__/check-compose-prod-parity.test.js scripts/__tests__/contract-audit-checklist.test.js scripts/__tests__/llvm-cov-gate.test.js",
+    "test:scripts": "bash scripts/tests/network-guard.test.sh && node --test scripts/__tests__/check-compose-prod-parity.test.js scripts/__tests__/check-local-env.test.js scripts/__tests__/contract-audit-checklist.test.js scripts/__tests__/llvm-cov-gate.test.js",
+    "check:local": "node scripts/check-local-env.js",
     "clean": "npm run clean --workspaces"
   },
   "devDependencies": {
@@ -26,7 +28,8 @@
     "zod": "^3.25.76"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.19.0",
+    "npm": ">=10.8.2 <12"
   },
   "dependencies": {
     "bs-logger": "^0.2.6",

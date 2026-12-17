@@ -9,7 +9,7 @@ and are disabled in the example file.
 
 ## `env.example`
 
-69 variables.
+80 variables.
 
 ### CLIENT / FRONTEND CONFIGURATION (packages/client)
 
@@ -23,22 +23,20 @@ and are disabled in the example file.
 | --- | --- | --- | --- |
 | `PORT` | Number | 3001 | The port the backend server will listen on. |
 | `NODE_ENV` | Enum: development \| staging \| production \| test | development | The application environment. |
-| `CORS_ORIGIN` | URL | http://localhost:3000 | Legacy single allowed origin for CORS and WebSockets. Production requires HTTPS. |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated URLs | empty | Explicit browser origin allowlist. Takes precedence over `CORS_ORIGIN`. Production and staging require HTTPS origins. |
+| `CORS_ORIGIN` | URL | http://localhost:3000 | Allowed origin for CORS headers. |
 | `TRUST_PROXY` | Boolean | false | Trust reverse proxy headers (e.g., X-Forwarded-For). Set to true when behind Cloudflare, Nginx, etc. |
-| `CSP_REPORT_ONLY` | Boolean | true | Send `Content-Security-Policy-Report-Only` instead of enforcing `Content-Security-Policy`. Production and staging must set this to false. |
 
 ### 2. STELLAR & SOROBAN CONFIGURATION
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
-| `STELLAR_NETWORK` | Enum: production \| mainnet \| testnet \| standalone | testnet | The Stellar network to connect to. |
+| `STELLAR_NETWORK` | Enum: production \| testnet \| standalone | testnet | The Stellar network to connect to. |
 | `STELLAR_SECRET_KEY` | String | (None - Generate a secure key for staging/production) | The private key of the Stellar account used by the backend for transactions. |
 | `HORIZON_URL` | URL | https://horizon-testnet.stellar.org | The URL of the Horizon server. |
 | `SOROBAN_RPC_URL` | URL | https://soroban-testnet.stellar.org | The URL of the Soroban RPC endpoint. |
-| `STELLAR_NETWORK_PASSPHRASE` | String | derived from STELLAR_NETWORK | Optional explicit passphrase. When set it must match STELLAR_NETWORK or startup fails. |
-| `CONTRACTS_NETWORK` | Enum: production \| mainnet \| testnet \| standalone | (None) | The network the configured contract IDs were deployed to. Required with contract IDs in production/staging. |
-| `BOOKING_MEMO_SECRET` | String | JWT_SECRET | Secret used to derive stable, privacy-safe booking reference memos. Minimum 16 characters. |
+| `STELLAR_NETWORK_PASSPHRASE` | String | derived from STELLAR_NETWORK | Optional explicit network passphrase. When set it must exactly match the passphrase for STELLAR_NETWORK, otherwise startup fails (#925). |
+| `CONTRACTS_NETWORK` | Enum: production \| mainnet \| testnet \| standalone | (None) | The network the configured contract IDs were deployed to (#926). Contract IDs do not encode a network, so this binding prevents testnet contracts from being used against mainnet (or the reverse). Required when contract IDs are set in production/staging. |
+| `BOOKING_MEMO_SECRET` | String | JWT_SECRET | Secret used to derive stable, privacy-safe booking reference memos (#924). Falls back to JWT_SECRET when unset. Must be at least 16 characters. |
 
 ### 3. SMART CONTRACT ADDRESSES (SOROBAN CONTRACT IDS)
 
@@ -70,12 +68,14 @@ and are disabled in the example file.
 | `JWT_REFRESH_SECRET` | String | your-refresh-secret-at-least-32-chars-long | Secret key for signing Refresh JWTs. Must be at least 32 characters long. |
 | `JWT_REFRESH_EXPIRES_IN` | String | 7d | Expiration time for Refresh JWTs (e.g., '7d', '30d'). |
 | `ADMIN_API_KEY` | String | dev-admin-key-at-least-16-chars | Admin API Key for accessing administrative endpoints. Must be at least 12 characters. |
+| `ENCRYPTION_KEY` | String | dev-encryption-key-at-least-32-chars-long | Key used to encrypt sensitive data stored by the backend. Must be at least 32 characters. |
 
 ### 6. LOGGING & NONCE EXPIRY
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
 | `LOG_LEVEL` | Enum: debug \| info \| warn \| error | info | Minimum log level. |
+| `LOG_FORMAT` | Enum: json \| pretty | pretty (development) / json (other) | Log renderer. `json` emits one structured JSON object per line (the contract documented in docs/operations/STRUCTURED_LOGGING.md); `pretty` is the human-readable colourised form for local development. When unset: `pretty` in development, `json` everywhere else. Set it to `json` explicitly in staging/CI so log shippers always receive the JSON envelope. |
 | `AUDIT_LOG_ENABLED` | Boolean | false | Enable audit logging for critical operations. |
 | `NONCE_EXPIRY_SECONDS` | Number | 300 | Expiration time for wallet login nonces in seconds. |
 
@@ -92,8 +92,9 @@ and are disabled in the example file.
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` *(commented out)* | URL | (None) | Specific OTLP trace exporter endpoint (standard OTEL variable). |
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` *(commented out)* | String | (None) | Custom headers for OTLP trace exporter (format: key1=value1,key2=value2). |
 | `OTEL_EXPORTER_OTLP_HEADERS` *(commented out)* | String | (None) | Custom headers for OTLP trace exporter (format: key1=value1,key2=value2). |
-| `TRACING_SAMPLE_RATE` | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate. 1.0 means 100% of traces are captured. |
-| `OTEL_TRACES_SAMPLER_ARG` *(commented out)* | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate. 1.0 means 100% of traces are captured. |
+| `OTEL_TRACES_SAMPLER` | Enum | parentbased_traceidratio | Sampler strategy, keyed to the standard OTEL_TRACES_SAMPLER values. One of: always_on, always_off, traceidratio, parentbased_always_on, parentbased_always_off, parentbased_traceidratio. The traceidratio strategies use TRACING_SAMPLE_RATE / OTEL_TRACES_SAMPLER_ARG. |
+| `TRACING_SAMPLE_RATE` | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate used by the traceidratio samplers. 1.0 means 100% of traces are captured. |
+| `OTEL_TRACES_SAMPLER_ARG` *(commented out)* | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate used by the traceidratio samplers. 1.0 means 100% of traces are captured. |
 
 ### 7b. SENTRY ERROR TRACKING (backend + client)
 
@@ -157,7 +158,7 @@ and are disabled in the example file.
 
 ## `packages/backend/env.example`
 
-62 variables.
+73 variables.
 
 ### 1. SERVER CONFIGURATION
 
@@ -165,22 +166,17 @@ and are disabled in the example file.
 | --- | --- | --- | --- |
 | `PORT` | Number | 3001 | The port the backend server will listen on. |
 | `NODE_ENV` | Enum: development \| staging \| production \| test | development | The application environment. |
-| `CORS_ORIGIN` | URL | http://localhost:3000 | Legacy single allowed origin for CORS and WebSockets. Production requires HTTPS. |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated URLs | empty | Explicit browser origin allowlist. Takes precedence over `CORS_ORIGIN`. Production and staging require HTTPS origins. |
+| `CORS_ORIGIN` | URL | http://localhost:3000 | Allowed origin for CORS headers. |
 | `TRUST_PROXY` | Boolean | false | Trust reverse proxy headers (e.g., X-Forwarded-For). Set to true when behind Cloudflare, Nginx, etc. |
-| `CSP_REPORT_ONLY` | Boolean | true | Send `Content-Security-Policy-Report-Only` instead of enforcing `Content-Security-Policy`. Production and staging must set this to false. |
 
 ### 2. STELLAR & SOROBAN CONFIGURATION
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
-| `STELLAR_NETWORK` | Enum: production \| mainnet \| testnet \| standalone | testnet | The Stellar network to connect to. |
+| `STELLAR_NETWORK` | Enum: production \| testnet \| standalone | testnet | The Stellar network to connect to. |
 | `STELLAR_SECRET_KEY` | String | (None - Generate a secure key for staging/production) | The private key of the Stellar account used by the backend for transactions. |
 | `HORIZON_URL` | URL | https://horizon-testnet.stellar.org | The URL of the Horizon server. |
 | `SOROBAN_RPC_URL` | URL | https://soroban-testnet.stellar.org | The URL of the Soroban RPC endpoint. |
-| `STELLAR_NETWORK_PASSPHRASE` | String | derived from STELLAR_NETWORK | Optional explicit passphrase. When set it must match STELLAR_NETWORK or startup fails. |
-| `CONTRACTS_NETWORK` | Enum: production \| mainnet \| testnet \| standalone | (None) | The network the configured contract IDs were deployed to. Required with contract IDs in production/staging. |
-| `BOOKING_MEMO_SECRET` | String | JWT_SECRET | Secret used to derive stable, privacy-safe booking reference memos. Minimum 16 characters. |
 
 ### 3. SMART CONTRACT ADDRESSES (SOROBAN CONTRACT IDS)
 
@@ -213,6 +209,7 @@ and are disabled in the example file.
 | `JWT_REFRESH_SECRET` | String | your-refresh-secret-at-least-32-chars-long | Secret key for signing Refresh JWTs. Must be at least 32 characters long. |
 | `JWT_REFRESH_EXPIRES_IN` | String | 7d | Expiration time for Refresh JWTs (e.g., '7d', '30d'). |
 | `ADMIN_API_KEY` | String | dev-admin-key-at-least-16-chars | Admin API Key for accessing administrative endpoints. Must be at least 12 characters. |
+| `ENCRYPTION_KEY` | String | dev-encryption-key-at-least-32-chars-long | Key used to encrypt sensitive data stored by the backend. Must be at least 32 characters. |
 
 ### 6. LOGGING & NONCE EXPIRY
 
@@ -235,8 +232,9 @@ and are disabled in the example file.
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` *(commented out)* | URL | (None) | Specific OTLP trace exporter endpoint (standard OTEL variable). |
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` *(commented out)* | String | (None) | Custom headers for OTLP trace exporter (format: key1=value1,key2=value2). |
 | `OTEL_EXPORTER_OTLP_HEADERS` *(commented out)* | String | (None) | Custom headers for OTLP trace exporter (format: key1=value1,key2=value2). |
-| `TRACING_SAMPLE_RATE` | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate. 1.0 means 100% of traces are captured. |
-| `OTEL_TRACES_SAMPLER_ARG` *(commented out)* | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate. 1.0 means 100% of traces are captured. |
+| `OTEL_TRACES_SAMPLER` | Enum | parentbased_traceidratio | Sampler strategy, keyed to the standard OTEL_TRACES_SAMPLER values. One of: always_on, always_off, traceidratio, parentbased_always_on, parentbased_always_off, parentbased_traceidratio. The traceidratio strategies use TRACING_SAMPLE_RATE / OTEL_TRACES_SAMPLER_ARG. |
+| `TRACING_SAMPLE_RATE` | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate used by the traceidratio samplers. 1.0 means 100% of traces are captured. |
+| `OTEL_TRACES_SAMPLER_ARG` *(commented out)* | Number: 0.0 to 1.0 | 1.0 | Trace sampling rate used by the traceidratio samplers. 1.0 means 100% of traces are captured. |
 
 ### 8. RATE LIMITING & SECURITY THRESHOLDS
 
@@ -261,6 +259,7 @@ and are disabled in the example file.
 | `FLIGHT_SEARCH_CACHE_TTL_SECONDS` | Number | 300 | Time-to-live for flight search cache in seconds. |
 | `FLIGHT_REGISTRY_CACHE_TTL_SECONDS` | Number | 60 | Time-to-live for flight registry cache in seconds. |
 | `API_RESPONSE_CACHE_TTL_SECONDS` | Number | 60 | Time-to-live for generic API response caching (services/cache.ts) in seconds. |
+| `ORACLE_RATE_CACHE_TTL_SECONDS` | Number | 60 | Time-to-live for the PriceOracleService exchange-rate cache in seconds. A rate change also invalidates cached flight-search results, which embed the USD/XLM conversion. |
 
 ### 10. THIRD-PARTY SERVICES
 
@@ -285,3 +284,6 @@ and are disabled in the example file.
 | `AMADEUS_MAX_CONCURRENT_REQUESTS` | Number | 5 | Supplier requests in flight at once, per backend process. |
 | `AMADEUS_MAX_QUEUED_REQUESTS` | Number | 50 | Supplier requests allowed to wait for a slot, per backend process. Further requests are rejected with SUPPLIER_RATE_LIMITED. |
 | `AMADEUS_MAX_REQUESTS_PER_SECOND` | Number | 10 | Supplier requests started per second, per backend process. Use the account quota divided by the number of instances. |
+| `APPLE_WALLET_PASS_TYPE_ID` | String | pass.com.traqora.boardingpass | Apple Wallet boarding passes (GET /api/v1/checkin/:bookingId/wallet-pass). Both are required when NODE_ENV=production; dev/test fall back to placeholder identifiers. Pass type identifier registered with Apple for boarding passes. |
+| `APPLE_WALLET_TEAM_ID` | String | (None) | Apple Developer team identifier used to sign boarding passes. |
+| `APPLE_WALLET_ORGANIZATION_NAME` | String | Traqora | Organization name displayed on the boarding pass. |

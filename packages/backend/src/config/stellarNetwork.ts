@@ -181,14 +181,14 @@ export function validateStellarConfiguration(
   if (network !== 'standalone' && looksLikeOtherNetwork(input.horizonUrl, network)) {
     issues.push({
       code: 'HORIZON_NETWORK_MISMATCH',
-      message: `HORIZON_URL "${input.horizonUrl}" does not belong to ${network}.`,
+      message: `HORIZON_URL does not belong to ${network}.`,
     });
   }
 
   if (network !== 'standalone' && looksLikeOtherNetwork(input.sorobanRpcUrl, network)) {
     issues.push({
       code: 'SOROBAN_RPC_NETWORK_MISMATCH',
-      message: `SOROBAN_RPC_URL "${input.sorobanRpcUrl}" does not belong to ${network}.`,
+      message: `SOROBAN_RPC_URL does not belong to ${network}.`,
     });
   }
 

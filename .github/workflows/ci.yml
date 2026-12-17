@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "20"
+  NODE_VERSION: "20.19.0"
   RUST_TOOLCHAIN: "1.94.1"
   SOROBAN_CLI_VERSION: "26.1.0"
   # Shared Cargo cache paths — referenced in every Rust job.
@@ -90,9 +90,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: '**/package.json'
+          cache-dependency-path: 'package-lock.json'
 
-      - run: npm install --legacy-peer-deps
+      - run: npm ci
 
       - run: npm run typecheck --workspace=packages/backend
 
