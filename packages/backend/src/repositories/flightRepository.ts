@@ -106,7 +106,7 @@ const sortOrderDefault = (sortBy: FlightSortBy): SortOrder => {
   return sortBy === 'rating' ? 'desc' : 'asc';
 };
 
-const normalizeDateValue = (dateValue: string | Date): string => {
+export const normalizeDateValue = (dateValue: string | Date): string => {
   if (dateValue instanceof Date) {
     return dateValue.toISOString().slice(0, 10);
   }
@@ -114,7 +114,7 @@ const normalizeDateValue = (dateValue: string | Date): string => {
   return dateValue.slice(0, 10);
 };
 
-const normalizeTimestamp = (timestamp: string | Date): string => {
+export const normalizeTimestamp = (timestamp: string | Date): string => {
   if (timestamp instanceof Date) {
     return timestamp.toISOString();
   }
@@ -166,7 +166,7 @@ export class PostgresFlightRepository implements FlightRepository {
   }
 
   async searchFlights(criteria: FlightSearchCriteria, pagination: FlightPagination): Promise<Flight[]> {
-    const values: Array<string | number | string[]> = [];
+    const values: Array<string | number | string[] | number[]> = [];
     const whereClauses: string[] = [];
     let index = 1;
 
@@ -209,7 +209,7 @@ export class PostgresFlightRepository implements FlightRepository {
     }
 
     if (criteria.stops !== undefined) {
-      whereClauses.push(`stops = $${index}`);
+      whereClauses.push(`stops = ANY($${index}::smallint[])`);
       values.push(criteria.stops);
       index += 1;
     }
@@ -330,7 +330,10 @@ export class InMemoryFlightRepository implements FlightRepository {
         (flight) =>
           normalizedAirlines.length === 0 || normalizedAirlines.includes(flight.airline.toLowerCase())
       )
-      .filter((flight) => criteria.stops === undefined || flight.stops === criteria.stops)
+      .filter(
+        (flight) =>
+          criteria.stops === undefined || criteria.stops.includes(flight.stops),
+      )
       .filter((flight) => criteria.durationMax === undefined || flight.duration <= criteria.durationMax)
       .sort((left, right) => compareFlights(left, right, criteria.sortBy, sortOrder));
 

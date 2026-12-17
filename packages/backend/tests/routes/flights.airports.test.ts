@@ -44,7 +44,10 @@ describe('canonical airports on the flight routes (#1048)', () => {
   it('passes normalized codes to the search', async () => {
     const res = await request(app).get('/flights/search').query({ ...query, from: ' jfk ' });
     expect(res.status).toBe(200);
-    expect(searchFlights).toHaveBeenCalledWith(expect.objectContaining({ from: 'JFK', to: 'LHR' }));
+    expect(searchFlights).toHaveBeenCalledWith(
+      expect.objectContaining({ from: 'JFK', to: 'LHR' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it.each([

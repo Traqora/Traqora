@@ -139,3 +139,62 @@ describe('stable keyset pagination', () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe('unsupported search combinations', () => {
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ['round-trip tripType', { tripType: 'round_trip' }],
+    ['multi-city tripType', { tripType: 'multi_city' }],
+    ['returnDate', { returnDate: '2026-05-10' }],
+    ['inverted price band', { price_min: 300, price_max: 100 }],
+    ['malformed airline code', { airlines: ['TOOLONG'] }],
+  ];
+
+  it.each(cases)('POST /search/one-way rejects %s with a clear 400', async (_label, extra) => {
+    const { app } = buildApp();
+    const res = await request(app).post('/flights/search/one-way').send({ ...body, ...extra });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('UNSUPPORTED_SEARCH_COMBINATION');
+    expect(res.body.details.violations.length).toBeGreaterThan(0);
+  });
+
+  it.each(cases)('POST /search/jobs rejects %s with a clear 400', async (_label, extra) => {
+    const { app } = buildApp();
+    const res = await request(app).post('/flights/search/jobs').send({ ...body, ...extra });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('UNSUPPORTED_SEARCH_COMBINATION');
+  });
+
+  it('GET /search rejects tripType=round_trip', async () => {
+    const { app } = buildApp();
+    const res = await request(app).get('/flights/search').query({ ...body, tripType: 'round_trip' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('UNSUPPORTED_SEARCH_COMBINATION');
+  });
+
+  it('accepts explicit tripType=one_way', async () => {
+    const { app } = buildApp();
+    const res = await request(app).post('/flights/search/one-way').send({ ...body, tripType: 'one_way' });
+    expect(res.status).toBe(200);
+  });
+
+  it('rejects out-of-range stops values at the schema layer', async () => {
+    const { app } = buildApp();
+    const res = await request(app).post('/flights/search/one-way').send({ ...body, stops: [5] });
+    expect(res.status).toBe(400);
+  });
+
+  it('GET /search rejects stops=9', async () => {
+    const { app } = buildApp();
+    const res = await request(app).get('/flights/search').query({ ...body, stops: '9' });
+    expect(res.status).toBe(400);
+  });
+
+  it('supports multi-value stops and airline filters', async () => {
+    const { app } = buildApp();
+    const res = await request(app)
+      .post('/flights/search/one-way')
+      .send({ ...body, stops: [0, 1], airlines: ['AA', 'DL'] });
+    expect(res.status).toBe(200);
+    expect(res.body.data.every((f: any) => [0, 1].includes(f.stops))).toBe(true);
+  });
+});
