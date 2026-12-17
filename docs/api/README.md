@@ -86,6 +86,9 @@ All validation errors follow the standardized error format:
 }
 ```
 
+Flight supplier failures have their own stable codes: see
+[SUPPLIER_ERRORS.md](./SUPPLIER_ERRORS.md).
+
 ## Troubleshooting
 
 - **Missing dependencies**: Ensure `zod-to-openapi` and `openapi-typescript` are installed

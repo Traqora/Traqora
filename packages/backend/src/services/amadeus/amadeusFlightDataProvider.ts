@@ -14,7 +14,7 @@
  *
  *   search(criteria, pagination) : maps FlightSearchCriteria onto the Amadeus
  *     flight-offers search and converts each offer into the shared Flight
- *     shape (see mapAmadeusOfferToFlight). Throws whatever the client throws —
+ *     shape (see mapAmadeusOfferToFlight). Throws the client's SupplierError —
  *     failover handling is the FailoverFlightDataProvider's job, not ours.
  *
  * Mapping notes (documented for operators):
@@ -38,7 +38,8 @@ import type {
   AmadeusFlightData,
   AmadeusTravelerPricing,
 } from '../../types/flightSync';
-import { OffchainFlightDataProvider } from '../offchainFlightDataProvider';
+import { FlightSearchOptions, OffchainFlightDataProvider } from '../offchainFlightDataProvider';
+import { getSharedSupplierRateLimiter } from '../supplier/supplierRateLimiter';
 import { AmadeusAnalyticsClient } from './amadeusClient';
 
 /** Minimal config surface — keeps the provider testable without env vars. */
@@ -47,6 +48,11 @@ export interface AmadeusConfigSource {
   clientSecret?: string;
   baseUrl?: string;
   timeout?: number;
+  supplierDeadlineMs?: number;
+  supplierMaxRetries?: number;
+  supplierMaxConcurrent?: number;
+  supplierMaxQueue?: number;
+  supplierMaxRequestsPerSecond?: number;
 }
 
 const RBD_TO_CABIN: Record<string, CabinClass> = {
@@ -136,6 +142,13 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
         clientSecret: this.cfg.clientSecret as string,
         baseUrl: this.cfg.baseUrl,
         timeout: this.cfg.timeout,
+        deadlineMs: this.cfg.supplierDeadlineMs,
+        retryOptions: { retries: this.cfg.supplierMaxRetries },
+        rateLimiter: getSharedSupplierRateLimiter(`amadeus:${this.cfg.clientId}`, {
+          maxConcurrent: this.cfg.supplierMaxConcurrent,
+          maxQueue: this.cfg.supplierMaxQueue,
+          maxRequestsPerSecond: this.cfg.supplierMaxRequestsPerSecond,
+        }),
       });
     }
     return this.client;
@@ -144,18 +157,22 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
   async search(
     criteria: FlightSearchCriteria,
     pagination: FlightPagination,
+    options: FlightSearchOptions = {},
   ): Promise<Flight[]> {
     if (!this.isConfigured()) {
       throw new Error('Amadeus provider is not configured (missing AMADEUS_CLIENT_ID/AMADEUS_CLIENT_SECRET)');
     }
 
-    const offers = await this.getClient().searchFlights({
-      originLocationCode: criteria.from,
-      destinationLocationCode: criteria.to,
-      departureDate: criteria.date,
-      adults: Math.max(1, criteria.passengers || 1),
-      max: pagination.limit,
-    });
+    const offers = await this.getClient().searchFlights(
+      {
+        originLocationCode: criteria.from,
+        destinationLocationCode: criteria.to,
+        departureDate: criteria.date,
+        adults: Math.max(1, criteria.passengers || 1),
+        max: pagination.limit,
+      },
+      { signal: options.signal },
+    );
 
     return offers
       .map(mapAmadeusOfferToFlight)

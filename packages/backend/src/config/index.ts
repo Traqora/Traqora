@@ -130,6 +130,11 @@ const readConfigFromEnv = (): Config => {
     clientSecret: process.env.AMADEUS_CLIENT_SECRET,
     baseUrl: (process.env.AMADEUS_BASE_URL || '') || undefined,
     timeout: parseInteger(process.env.AMADEUS_TIMEOUT_MS, 30000),
+    supplierDeadlineMs: parseInteger(process.env.AMADEUS_DEADLINE_MS, 30000),
+    supplierMaxRetries: parseInteger(process.env.AMADEUS_MAX_RETRIES, 2),
+    supplierMaxConcurrent: parseInteger(process.env.AMADEUS_MAX_CONCURRENT_REQUESTS, 5),
+    supplierMaxQueue: parseInteger(process.env.AMADEUS_MAX_QUEUED_REQUESTS, 50),
+    supplierMaxRequestsPerSecond: parseNumber(process.env.AMADEUS_MAX_REQUESTS_PER_SECOND, 10),
 
     frontendUrl: (process.env.FRONTEND_URL || '') || undefined,
     xlmUsdRate: parseNumber(process.env.XLM_USD_RATE, 0.12),
@@ -298,6 +303,11 @@ export const loadConfig = async (): Promise<Config> => {
     clientSecret: await secretManager.getSecret('AMADEUS_CLIENT_SECRET', ''),
     baseUrl: (await secretManager.getSecret('AMADEUS_BASE_URL', '')) || undefined,
     timeout: parseInteger(await secretManager.getSecret('AMADEUS_TIMEOUT_MS', '30000'), 30000),
+    supplierDeadlineMs: parseInteger(await secretManager.getSecret('AMADEUS_DEADLINE_MS', '30000'), 30000),
+    supplierMaxRetries: parseInteger(await secretManager.getSecret('AMADEUS_MAX_RETRIES', '2'), 2),
+    supplierMaxConcurrent: parseInteger(await secretManager.getSecret('AMADEUS_MAX_CONCURRENT_REQUESTS', '5'), 5),
+    supplierMaxQueue: parseInteger(await secretManager.getSecret('AMADEUS_MAX_QUEUED_REQUESTS', '50'), 50),
+    supplierMaxRequestsPerSecond: parseNumber(await secretManager.getSecret('AMADEUS_MAX_REQUESTS_PER_SECOND', '10'), 10),
 
     frontendUrl: (await secretManager.getSecret('FRONTEND_URL', '')) || undefined,
     xlmUsdRate: parseNumber(await secretManager.getSecret('XLM_USD_RATE', '0.12'), 0.12),

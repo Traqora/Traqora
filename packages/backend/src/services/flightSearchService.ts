@@ -13,6 +13,7 @@ import {
   SortOrder,
 } from '../types/flight';
 import {
+  FlightSearchOptions,
   OffchainFlightDataProvider,
   RepositoryOffchainFlightDataProvider,
 } from './offchainFlightDataProvider';
@@ -20,6 +21,7 @@ import {
   FailoverFlightDataProvider,
   NamedFlightDataProvider,
 } from './failoverFlightDataProvider';
+import { SupplierError } from './supplier/supplierErrors';
 import { AmadeusFlightDataProvider } from './amadeus/amadeusFlightDataProvider';
 import { sloMeasure } from '../monitoring/slo';
 import { createFlightRegistryService, FlightRegistryService } from './flightRegistryService';
@@ -95,7 +97,10 @@ export class FlightSearchService {
     this.xlmUsdRate = xlmUsdRate;
   }
 
-  async searchFlights(criteria: FlightSearchCriteria): Promise<FlightSearchResponse> {
+  async searchFlights(
+    criteria: FlightSearchCriteria,
+    options: FlightSearchOptions = {}
+  ): Promise<FlightSearchResponse> {
     // Whole-search latency (including cache hits) is the user-facing SLO
     // metric for the booking funnel (issue #593).
     return sloMeasure('search', async () => {
@@ -105,13 +110,14 @@ export class FlightSearchService {
       // Read-through: a miss (or a cache outage) recomputes and re-caches under
       // the configured TTL, so entries never outlive `flightSearchCacheTtlSeconds`.
       return getOrSetFlightSearchCache(this.cache, cacheKey, this.cacheTtlSeconds, () =>
-        this.buildResponse(normalizedCriteria)
+        this.buildResponse(normalizedCriteria, options)
       );
     });
   }
 
   private async buildResponse(
-    normalizedCriteria: FlightSearchCriteria
+    normalizedCriteria: FlightSearchCriteria,
+    options: FlightSearchOptions
   ): Promise<FlightSearchResponse> {
     const { offset } = decodeCursor(normalizedCriteria.cursor);
 
@@ -119,8 +125,13 @@ export class FlightSearchService {
       this.provider.search(normalizedCriteria, {
         limit: normalizedCriteria.pageSize + 1,
         offset,
-      })
+      }, options)
     );
+
+    // The repository provider cannot be interrupted, so check before starting the registry lookups.
+    if (options.signal?.aborted) {
+      throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+    }
 
     const hasMore = flights.length > normalizedCriteria.pageSize;
     const pageFlights = hasMore ? flights.slice(0, normalizedCriteria.pageSize) : flights;

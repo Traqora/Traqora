@@ -108,6 +108,11 @@ export const configSchema = z.object({
   clientSecret: z.string().optional(),
   baseUrl: z.string().url().optional(),
   timeout: z.number().int().positive().default(30000),
+  supplierDeadlineMs: z.number().int().positive().default(30000),
+  supplierMaxRetries: z.number().int().min(0).max(5).default(2),
+  supplierMaxConcurrent: z.number().int().positive().default(5),
+  supplierMaxQueue: z.number().int().min(0).default(50),
+  supplierMaxRequestsPerSecond: z.number().positive().default(10),
 
   frontendUrl: z.string().url().optional(),
   xlmUsdRate: z.number().positive().default(0.12),
