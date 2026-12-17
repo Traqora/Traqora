@@ -17,6 +17,7 @@ async function startServer() {
       { initPriceMonitorCron },
       { initSeatHoldExpiryCron },
       { initSupplierOfferCleanupCron },
+      { initFlightInventoryConsistencyCron },
       { verifyConnectivity },
       contractMonitorModule,
     ] = await Promise.all([
@@ -26,19 +27,21 @@ async function startServer() {
       import('./jobs/priceMonitor'),
       import('./jobs/seatHoldExpiryJob'),
       import('./jobs/supplierOfferCleanupJob'),
+      import('./jobs/flightInventoryConsistencyJob'),
       import('./utils/health-check'),
       import('./services/contractMonitor'),
     ]);
 
     await verifyConnectivity();
 
-    const app = createApp();
+    const app = await createApp();
     const server = http.createServer(app);
 
     initWebSocket(server);
     initPriceMonitorCron();
     initSeatHoldExpiryCron();
     initSupplierOfferCleanupCron();
+    initFlightInventoryConsistencyCron();
 
     const PORT = config.port || 3001;
 

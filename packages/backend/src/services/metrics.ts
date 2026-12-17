@@ -470,6 +470,18 @@ export const recordSupplierAttempt = (supplier: string, operation: string, outco
   supplierAttemptsTotal.inc({ supplier, operation, outcome });
 };
 
+export const flightInventoryInconsistencies = new Counter({
+  name: 'traqora_flight_inventory_inconsistencies_total',
+  help: 'Inventory mismatches between the flight repository and the on-chain registry',
+  labelNames: ['kind'],
+  registers: [register],
+});
+
+/** `kind` is one of the FlightInventoryInconsistencyKind values. */
+export const recordFlightInventoryInconsistency = (kind: string) => {
+  flightInventoryInconsistencies.inc({ kind });
+};
+
 // Update uptime every 10 seconds
 const uptimeInterval = setInterval(updateUptimeMetric, 10000);
 uptimeInterval.unref?.();

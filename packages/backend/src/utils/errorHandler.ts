@@ -83,6 +83,10 @@ const errorTypeMap: Record<string, { type: string; title: string }> = {
     type: 'https://traqora.com/errors/supplier-unavailable',
     title: 'Supplier Unavailable',
   },
+  UNSUPPORTED_SEARCH_COMBINATION: {
+    type: 'https://traqora.com/errors/unsupported-search-combination',
+    title: 'Unsupported Search Combination',
+  },
   PARTIAL_FAILURE_RECOVERED: {
     type: 'https://traqora.com/errors/partial-failure',
     title: 'Partial Failure Recovered',

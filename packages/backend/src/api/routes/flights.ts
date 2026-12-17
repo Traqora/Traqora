@@ -16,11 +16,15 @@ import {
   SearchJobRequest,
   SearchJobService,
 } from "../../services/searchJobService";
+import { searchAirports } from "../../services/airports/airportRegistry";
 import {
-  AirportCodeError,
-  requireAirport,
-  searchAirports,
-} from "../../services/airports/airportRegistry";
+  FlightSearchBody,
+  FlightSearchQuery,
+  airportCodeSchema,
+  assertSupportedSearchCombinations,
+  flightSearchBodySchema,
+  flightSearchQuerySchema,
+} from "../schemas/flightSearch";
 import { invalidateFlightSearchCacheForFlight } from "../../services/cache";
 import { requireAuth } from "../../middleware/authMiddleware";
 import { SearchHistoryEntry } from "../../db/entities/SearchHistoryEntry";
@@ -43,70 +47,6 @@ import {
   SearchMemoryRepositories,
 } from "../../services/searchMemoryService";
 
-/** Accepts only canonical airports and yields the upper-case IATA code (#1048). */
-const airportCodeSchema = z.string().transform((value, ctx) => {
-  try {
-    return requireAirport(value).code;
-  } catch (error) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: error instanceof AirportCodeError ? error.message : "Invalid airport code",
-    });
-    return z.NEVER;
-  }
-});
-
-const searchQuerySchema = z
-  .object({
-    from: airportCodeSchema.optional(),
-    to: airportCodeSchema.optional(),
-    origin: airportCodeSchema.optional(),
-    destination: airportCodeSchema.optional(),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    passengers: z.coerce.number().int().min(1).max(9),
-    class: z.enum(["economy", "premium_economy", "business", "first"]).default("economy"),
-    price_min: z.coerce.number().int().nonnegative().optional(),
-    price_max: z.coerce.number().int().nonnegative().optional(),
-    airlines: z
-      .string()
-      .optional()
-      .transform((value: string | undefined) =>
-        value
-          ? value.split(",").map((airline: string) => airline.trim())
-          : undefined,
-      ),
-    stops: z
-      .string()
-      .optional()
-      .transform((value: string | undefined) =>
-        value
-          ? value
-              .split(",")
-              .map((s) => parseInt(s.trim(), 10))
-              .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 2)
-          : undefined,
-      ),
-    duration_max: z.coerce.number().int().min(30).max(2000).optional(),
-    sort: z
-      .enum(["price", "duration", "departure_time", "rating"])
-      .default("price"),
-    sort_order: z.enum(["asc", "desc"]).optional(),
-    cursor: z.string().optional(),
-    page_size: z.coerce.number().int().min(1).max(100).default(20),
-    currency: z.string().length(3).default("USD"),
-  })
-  .superRefine((query, ctx) => {
-    const hasFromTo = Boolean(query.from && query.to);
-    const hasOriginDestination = Boolean(query.origin && query.destination);
-
-    if (!hasFromTo && !hasOriginDestination) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Provide either from/to or origin/destination",
-      });
-    }
-  });
-
 const convertSchema = z.object({
   amount: z.coerce.number().positive(),
   from: z.string().length(3),
@@ -128,6 +68,10 @@ const multiCitySchema = z.object({
   passengers: z.coerce.number().int().min(1).max(9),
   sortBy: z.enum(["total_price", "total_duration"]).optional(),
   sortOrder: z.enum(["asc", "desc"]).optional(),
+  /** Explicit trip-shape marker; anything but multi_city is rejected. */
+  tripType: z.literal("multi_city").optional(),
+  /** Round-trip fields have no meaning for a multi-city itinerary. */
+  returnDate: z.never().optional(),
 });
 
 const searchMemoryPayloadSchema = z.object({
@@ -151,7 +95,7 @@ const toSearchError = (error: any, fallback: string): Error => {
   return new BadRequestError(error.message || fallback);
 };
 
-type ParsedSearchQuery = z.infer<typeof searchQuerySchema>;
+type ParsedSearchQuery = FlightSearchQuery | FlightSearchBody;
 
 /** Maps the validated query/body shape onto the service's search criteria. */
 const toSearchRequest = (q: ParsedSearchQuery): SearchJobRequest => ({
@@ -172,14 +116,9 @@ const toSearchRequest = (q: ParsedSearchQuery): SearchJobRequest => ({
   currency: q.currency,
 });
 
-const assertValidPriceRange = (q: ParsedSearchQuery) => {
-  if (
-    q.price_min !== undefined &&
-    q.price_max !== undefined &&
-    q.price_min > q.price_max
-  ) {
-    throw new BadRequestError("price_min must be less than or equal to price_max");
-  }
+/** Rejects requests no provider can serve, with a stable error code. */
+const assertSearchCombinations = (q: ParsedSearchQuery) => {
+  assertSupportedSearchCombinations(q);
 };
 
 export const createFlightRoutes = (
@@ -219,7 +158,7 @@ export const createFlightRoutes = (
 
   /** Shared executor for the synchronous one-way search endpoints. */
   const executeOneWaySearch = async (q: ParsedSearchQuery, res: Response) => {
-    assertValidPriceRange(q);
+    assertSearchCombinations(q);
 
     const signal = clientDisconnectSignal(res);
     const { currency: _currency, ...criteria } = toSearchRequest(q);
@@ -236,7 +175,7 @@ export const createFlightRoutes = (
   };
 
   router.get("/search", asyncHandler(async (req, res) => {
-    const parsed = searchQuerySchema.safeParse(req.query);
+    const parsed = flightSearchQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       throw new BadRequestError("Invalid search query parameters", parsed.error.flatten());
     }
@@ -248,7 +187,7 @@ export const createFlightRoutes = (
   // the criteria as a JSON body, which suits clients that build complex
   // queries programmatically.
   router.post("/search/one-way", asyncHandler(async (req, res) => {
-    const parsed = searchQuerySchema.safeParse(req.body ?? {});
+    const parsed = flightSearchBodySchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       throw new BadRequestError("Invalid one-way search parameters", parsed.error.flatten());
     }
@@ -264,11 +203,11 @@ export const createFlightRoutes = (
       "unknown";
 
     const parseJobRequest = (body: unknown): SearchJobRequest => {
-      const parsed = searchQuerySchema.safeParse(body ?? {});
+      const parsed = flightSearchBodySchema.safeParse(body ?? {});
       if (!parsed.success) {
         throw new BadRequestError("Invalid search job parameters", parsed.error.flatten());
       }
-      assertValidPriceRange(parsed.data);
+      assertSearchCombinations(parsed.data);
       return toSearchRequest(parsed.data);
     };
 

@@ -28,7 +28,10 @@ import { SupplierError } from './supplier/supplierErrors';
 import { AmadeusFlightDataProvider } from './amadeus/amadeusFlightDataProvider';
 import { sloMeasure } from '../monitoring/slo';
 import { createFlightRegistryService, FlightRegistryService } from './flightRegistryService';
-import { measureAsync } from './metrics';
+import {
+  flightInventoryInconsistencyKind,
+} from './flightInventoryConsistency';
+import { measureAsync, recordFlightInventoryInconsistency } from './metrics';
 import { buildFlightSearchCacheKey, getFlightSearchCache, getOrSetFlightSearchCache } from './cache';
 
 interface CursorPayload {
@@ -182,6 +185,13 @@ export class FlightSearchService {
     report('enrichment', 0.85);
     const enrichedFlights: EnrichedFlight[] = pageFlights.reduce<EnrichedFlight[]>((acc, flight) => {
       const state = onChainStates[flight.id];
+      // Request-time inventory consistency check: flag drift between the
+      // repository view and the on-chain registry (the scheduled job covers
+      // flights that never appear in a search).
+      const inconsistency = flightInventoryInconsistencyKind(flight, state);
+      if (inconsistency) {
+        recordFlightInventoryInconsistency(inconsistency);
+      }
       if (!state?.listed || !state.reservable || state.available_seats < normalizedCriteria.passengers) {
         return acc;
       }
