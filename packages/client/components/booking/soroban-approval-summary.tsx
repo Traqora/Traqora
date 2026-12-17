@@ -5,7 +5,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
-import type { WalletTransactionSummary } from "@/lib/wallet-transaction"
+import type {
+  PaymentAssetConversionDetails,
+  WalletTransactionSummary,
+} from "@/lib/wallet-transaction"
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,6 +21,7 @@ import {
 
 interface SorobanApprovalSummaryProps {
   summary: WalletTransactionSummary
+  paymentConversion?: PaymentAssetConversionDetails | null
   isProcessing?: boolean
   signingStatus?: "idle" | "pending" | "success" | "rejected" | "timeout" | "error"
   signatureRejected?: boolean
@@ -36,6 +40,7 @@ const shortContractId = (contractId: string | null): string => {
 
 export function SorobanApprovalSummary({
   summary,
+  paymentConversion: paymentConversionProp,
   isProcessing = false,
   signingStatus = "idle",
   signatureRejected = false,
@@ -48,6 +53,7 @@ export function SorobanApprovalSummary({
   const pending = isProcessing || signingStatus === "pending"
   const simulationFailed = summary.simulation.available && !summary.simulation.success
   const canApprove = !pending && !simulationFailed
+  const conversion = paymentConversionProp ?? summary.paymentConversion ?? null
 
   return (
     <Card className="border-primary/30">
@@ -84,6 +90,33 @@ export function SorobanApprovalSummary({
               </span>
             </dd>
           </div>
+          {conversion && (
+            <>
+              <div>
+                <dt className="text-muted-foreground">Payment asset &amp; amount</dt>
+                <dd className="font-mono font-medium">
+                  {conversion.amount} {conversion.asset}
+                  {conversion.quoteAmount && conversion.quoteCurrency && (
+                    <span className="ml-2 font-sans text-xs text-muted-foreground">
+                      ({conversion.quoteAmount} {conversion.quoteCurrency}
+                      {conversion.exchangeRate
+                        ? ` @ 1 ${conversion.quoteCurrency} = ${conversion.exchangeRate} ${conversion.asset}`
+                        : ""}
+                      )
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Exchange rate timestamp</dt>
+                <dd className="font-mono text-xs sm:text-sm">
+                  <time dateTime={conversion.exchangeRateTimestamp}>
+                    {conversion.exchangeRateTimestamp}
+                  </time>
+                </dd>
+              </div>
+            </>
+          )}
         </dl>
 
         <Separator />

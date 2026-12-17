@@ -16,11 +16,27 @@ export const refreshSchema = z.object({
   refreshToken: z.string().min(1),
 });
 
-// Booking schemas
+export const V1_BOOKING_CONTRACT_VERSION = 'v1' as const;
+
+const iataNameRegex = /^[A-Za-z\s'\-]+$/;
+const iataNameField = (label: string) =>
+  z
+    .string()
+    .min(1, `${label} is required`)
+    .max(100, `${label} must be 100 characters or fewer`)
+    .trim()
+    .regex(iataNameRegex, `${label} may only contain letters, spaces, hyphens, and apostrophes`);
+
+// Booking schemas (v1)
 export const passengerSchema = z.object({
   email: z.string().email(),
-  firstName: z.string().min(1),
-  lastName: z.string().min(1),
+  firstName: iataNameField('First name'),
+  lastName: iataNameField('Last name'),
+  middleName: z.string().optional(),
+  title: z.string().optional(),
+  suffix: z.string().optional(),
+  dateOfBirth: z.string().optional(),
+  nationality: z.string().optional(),
   phone: z.string().min(4).optional(),
   sorobanAddress: z.string().min(1),
 });
@@ -28,6 +44,18 @@ export const passengerSchema = z.object({
 export const createBookingSchema = z.object({
   flightId: z.string().uuid(),
   passenger: passengerSchema,
+  offerRef: z.string().uuid().optional(),
+  repriceAccepted: z.boolean().optional(),
+});
+
+export const bookingIdParamSchema = z.object({
+  id: z.string().uuid(),
+});
+
+export const cancelBookingSchema = z.object({}).optional();
+
+export const upgradeBookingSchema = z.object({
+  targetClass: z.enum(['economy', 'premium_economy', 'business', 'first']),
 });
 
 // Refund schemas
@@ -55,5 +83,57 @@ export const manualReviewSchema = z.object({
 export const submitOnchainSchema = z.object({
   signedXdr: z.string().min(1),
 });
+
+export const V1_BOOKING_API_CONTRACT = {
+  version: V1_BOOKING_CONTRACT_VERSION,
+  basePath: '/api/v1/bookings',
+  endpoints: {
+    create: {
+      method: 'POST',
+      path: '/api/v1/bookings',
+      auth: 'bearerAuth',
+      headers: ['Idempotency-Key'],
+      requestSchema: createBookingSchema,
+    },
+    read: {
+      method: 'GET',
+      path: '/api/v1/bookings/:id',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+    },
+    transactionStatus: {
+      method: 'GET',
+      path: '/api/v1/bookings/:id/transaction-status',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+    },
+    submitOnchain: {
+      method: 'POST',
+      path: '/api/v1/bookings/:id/submit-onchain',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+      requestSchema: submitOnchainSchema,
+    },
+    cancel: {
+      method: 'POST',
+      path: '/api/v1/bookings/:id/cancel',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+      requestSchema: cancelBookingSchema,
+    },
+    upgrade: {
+      method: 'POST',
+      path: '/api/v1/bookings/:id/upgrade',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+      requestSchema: upgradeBookingSchema,
+    },
+    stripeWebhook: {
+      method: 'POST',
+      path: '/api/v1/bookings/webhook/stripe',
+      auth: 'stripeSignature',
+    },
+  },
+} as const;
 
 
