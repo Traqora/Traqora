@@ -1,0 +1,36 @@
+# V1 Identity and Accounts
+
+## Canonical identity
+
+In v1, a traveler account is keyed by its Stellar public wallet address. The
+`users.walletAddress` column is the `users` table primary key; `walletType`
+records which wallet adapter authenticated it. Authentication proves control of
+that address by signing a one-time challenge. The address identifies the
+account, but it is not itself proof of a real-world name or email address.
+
+Each wallet address is a separate account in v1. Email matching does not merge
+accounts, transfer bookings, or recover an account. Linking multiple wallets,
+email/password login, and email-based account recovery are out of scope.
+
+## Email and booking contact
+
+`passengers.email` is encrypted traveler contact data attached to a booking's
+passenger record. It is not a user account identifier, login credential, or
+wallet verification method. The email supplied for one booking may differ from
+the email on another booking and is not required to match the wallet owner.
+
+`bookings.walletAddress` identifies the authenticated account associated with a
+booking; `bookings.passenger` identifies who is traveling. Do not infer account
+ownership from passenger email, use email as an authorization key, or include
+email values in logs. The passenger entity encrypts email, name, and phone fields
+at rest.
+
+## V1 boundaries
+
+- Wallet signature is the account authentication factor.
+- A wallet address is canonical and unique for an account.
+- Email is optional booking contact information and remains separate from the
+  wallet account.
+- Changing a contact email does not change account identity or wallet access.
+- Support workflows must verify wallet ownership before changing account-bound
+  data; email possession alone is not sufficient.

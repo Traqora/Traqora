@@ -156,6 +156,54 @@ and are disabled in the example file.
 | `AMADEUS_MAX_QUEUED_REQUESTS` | Number | 50 | Supplier requests allowed to wait for a slot, per backend process. Further requests are rejected with SUPPLIER_RATE_LIMITED. |
 | `AMADEUS_MAX_REQUESTS_PER_SECOND` | Number | 10 | Supplier requests started per second, per backend process. Use the account quota divided by the number of instances. |
 
+## `env.production.example`
+
+19 variables.
+
+### SERVER CONFIGURATION
+
+| Variable | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NODE_ENV` | Enum: development \| staging \| production \| test | production | Runtime mode. Production-only settings and transport checks apply. |
+| `CORS_ORIGIN` | URL | https://app.example.invalid | Public app origin. Replace with the deployed frontend origin. |
+| `TRUST_PROXY` | Boolean | true | Enable only when the service is behind a trusted reverse proxy. |
+
+### STELLAR MAINNET CONFIGURATION
+
+| Variable | Type | Default | Description |
+| --- | --- | --- | --- |
+| `STELLAR_NETWORK` | Enum: production \| testnet \| standalone | production | The target Stellar network. |
+| `HORIZON_URL` | URL | https://horizon.stellar.org | Mainnet Horizon endpoint. |
+| `SOROBAN_RPC_URL` | URL | https://soroban-rpc.stellar.org | Mainnet Soroban RPC endpoint. |
+
+### DEPLOYED CONTRACT ADDRESSES
+
+| Variable | Type | Default | Description |
+| --- | --- | --- | --- |
+| `BOOKING_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Replace each placeholder with a valid deployed mainnet contract ID. |
+| `AIRLINE_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Deployed Airline contract ID; replace the placeholder before startup. |
+| `REFUND_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Deployed Refund contract ID; replace the placeholder before startup. |
+| `LOYALTY_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Deployed Loyalty contract ID; replace the placeholder before startup. |
+| `GOVERNANCE_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Deployed Governance contract ID; replace the placeholder before startup. |
+| `TOKEN_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Deployed Token contract ID; replace the placeholder before startup. |
+| `FLIGHT_REGISTRY_CONTRACT_ID` | String | DEFAULT_ID (invalid; startup refuses this placeholder) | Deployed Flight Registry contract ID; replace the placeholder before startup. |
+
+### DATABASE AND CACHE
+
+| Variable | Type | Default | Description |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | URL | replace with a managed PostgreSQL URL | Use a managed PostgreSQL URL with TLS enabled. |
+| `REDIS_URL` | URL | replace with a managed rediss URL | Use a managed Redis TLS endpoint. |
+
+### REQUIRED SECRET REFERENCES
+
+| Variable | Type | Default | Description |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | String | invalid placeholder | Inject a unique random secret of at least 32 characters from the secret manager. This placeholder is deliberately rejected by production startup validation. |
+| `JWT_REFRESH_SECRET` | String | invalid placeholder | Inject a separate unique random secret of at least 32 characters. |
+| `ADMIN_API_KEY` | String | invalid placeholder | Inject a unique admin API key of at least 12 characters. |
+| `ENCRYPTION_KEY` | String | invalid placeholder | Inject a unique encryption key of at least 32 characters. |
+
 ## `packages/backend/env.example`
 
 73 variables.
