@@ -108,10 +108,41 @@ const createBookingSchema = z.object({
 
 import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
 
+export const FORBIDDEN_CLIENT_TOTAL_FIELDS = [
+  "amountCents",
+  "priceCents",
+  "totalCents",
+  "price",
+  "total",
+  "amount",
+  "subtotal",
+  "discountCents",
+] as const;
+
+/**
+ * Reject request payloads that attempt to supply client-controlled payment totals (#1082).
+ */
+export function assertNoClientPaymentTotal(body: unknown): void {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return;
+  }
+  const record = body as Record<string, unknown>;
+  const present = FORBIDDEN_CLIENT_TOTAL_FIELDS.filter((key) =>
+    Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined,
+  );
+  if (present.length > 0) {
+    throw new BadRequestError(
+      "Client-supplied payment totals are not accepted; payable totals are calculated server-side.",
+      { code: "CLIENT_CONTROLLED_TOTAL_FORBIDDEN", forbiddenFields: present },
+    );
+  }
+}
+
 router.post(
   "/",
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    assertNoClientPaymentTotal(req.body);
     const parsed = createBookingSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new BadRequestError("Validation error", parsed.error.flatten());
