@@ -13,6 +13,7 @@ To protect traveler privacy and adhere to v1 scope limits:
 - Unrelated personal information (such as marketing preferences, demographic surveys, dietary or seating preferences beyond core ticket requirements, and social media handles) is **not** collected during the checkout and passenger details phase.
 - On-chain data is restricted to necessary cryptographic hashes, escrow pointers, and non-identifying transaction metadata.
 - PII stored off-chain is encrypted at rest using AES-256-GCM and retained strictly in accordance with `TRAVELER_DATA_RETENTION.md`.
+- Cross-border storage locations and market transfer obligations are mapped in `DATA_RESIDENCY_OBLIGATIONS.md`.
 
 ## User-Facing Notice
 During checkout, users are presented with the following explicit notice:
