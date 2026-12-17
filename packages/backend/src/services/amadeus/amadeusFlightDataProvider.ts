@@ -45,6 +45,7 @@ import {
   CabinClass,
   Flight,
   FlightPagination,
+  FlightPriceBreakdown,
   FlightSearchCriteria,
   FlightSegment,
 } from '../../types/flight';
@@ -147,6 +148,59 @@ function pricePerTraveler(offer: AmadeusFlightData): number {
   return Number((Number.parseFloat(offer.price?.grandTotal) / travelers).toFixed(2));
 }
 
+/**
+ * Extract per-traveler base fare, taxes, fees, and total when the supplier
+ * provides breakdown components (#1079). Returns undefined when base fare is absent.
+ */
+export function extractPriceBreakdown(offer: AmadeusFlightData): FlightPriceBreakdown | undefined {
+  const rawPrice = offer.price as
+    | {
+        currency?: string;
+        base?: string;
+        total?: string;
+        grandTotal?: string;
+        fees?: Array<{ amount?: string }>;
+        taxes?: Array<{ amount?: string }>;
+      }
+    | undefined;
+  if (!rawPrice?.base) return undefined;
+
+  const travelers = offer.travelerPricings?.length || 1;
+  const baseTotal = Number.parseFloat(rawPrice.base);
+  const grandTotal = Number.parseFloat(rawPrice.grandTotal ?? rawPrice.total ?? '');
+  if (!Number.isFinite(baseTotal) || baseTotal < 0 || !Number.isFinite(grandTotal) || grandTotal <= 0) {
+    return undefined;
+  }
+
+  const feesTotal = Array.isArray(rawPrice.fees)
+    ? rawPrice.fees.reduce((sum, fee) => {
+        const amt = Number.parseFloat(fee?.amount ?? '0');
+        return Number.isFinite(amt) && amt >= 0 ? sum + amt : sum;
+      }, 0)
+    : 0;
+
+  const explicitTaxesTotal = Array.isArray(rawPrice.taxes)
+    ? rawPrice.taxes.reduce((sum, tax) => {
+        const amt = Number.parseFloat(tax?.amount ?? '0');
+        return Number.isFinite(amt) && amt >= 0 ? sum + amt : sum;
+      }, 0)
+    : null;
+
+  const taxesTotal =
+    explicitTaxesTotal !== null
+      ? explicitTaxesTotal
+      : Math.max(0, grandTotal - baseTotal - feesTotal);
+
+  const round2 = (n: number) => Number(n.toFixed(2));
+  return {
+    baseFare: round2(baseTotal / travelers),
+    taxes: round2(taxesTotal / travelers),
+    fees: round2(feesTotal / travelers),
+    total: round2(grandTotal / travelers),
+    currency: rawPrice.currency || 'USD',
+  };
+}
+
 export function mapAmadeusOfferToFlight(offer: AmadeusFlightData): Flight | null {
   const itinerary = offer.itineraries?.[0];
   const firstSegment = itinerary?.segments?.[0];
@@ -212,6 +266,7 @@ export function mapAmadeusOfferToFlight(offer: AmadeusFlightData): Flight | null
     marketingCarrier: segments[0].marketingCarrier,
     operatingCarrier: segments[0].operatingCarrier,
     segments,
+    ...(extractPriceBreakdown(offer) && { priceBreakdown: extractPriceBreakdown(offer) }),
   };
 }
 

@@ -17,6 +17,14 @@ export interface FlightSegment {
   fareBrand: string;
 }
 
+export interface FlightPriceBreakdown {
+  baseFare: number;
+  taxes: number;
+  fees: number;
+  total: number;
+  currency: string;
+}
+
 export interface Flight {
   id: string;
   from: string;
@@ -38,6 +46,8 @@ export interface Flight {
   /** Opaque handle to the server-side offer record (#1050). */
   offerRef?: string;
   offerExpiresAt?: string;
+  /** Per-traveler price components when supplied by the provider (#1079). */
+  priceBreakdown?: FlightPriceBreakdown;
 }
 
 export interface EnrichedFlight extends Flight {
