@@ -61,7 +61,8 @@ import { SupplierOfferStore, supplierOfferStore } from '../supplierOfferStore';
 import { AmadeusAnalyticsClient, AmadeusTravelClass } from './amadeusClient';
 import { FlightSearchOptions, OffchainFlightDataProvider } from '../offchainFlightDataProvider';
 import { getSharedSupplierRateLimiter } from '../supplier/supplierRateLimiter';
-\
+import { isAfterKeysetCursor } from '../flightSortKey';
+import { SortOrder } from '../../types/flight';
 
 /** Minimal config surface — keeps the provider testable without env vars. */
 export interface AmadeusConfigSource {
@@ -278,7 +279,9 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
     }
 
     const sortBy = criteria.sortBy ?? 'price';
-    const direction = (criteria.sortOrder ?? (sortBy === 'rating' ? 'desc' : 'asc')) === 'asc' ? 1 : -1;
+    const resolvedSortOrder: SortOrder =
+      criteria.sortOrder ?? (sortBy === 'rating' ? 'desc' : 'asc');
+    const direction = resolvedSortOrder === 'asc' ? 1 : -1;
     const nonStop = criteria.stops?.length === 1 && criteria.stops[0] === 0;
     // Offers arrive cheapest first. Any other order, or a filter the supplier
     // cannot apply, needs the full result set before a page can be cut.
@@ -295,7 +298,9 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
       destinationLocationCode: to,
       departureDate: criteria.date,
       adults: Math.max(1, criteria.passengers || 1),
-      max: needsFullSet ? MAX_OFFERS : Math.min(MAX_OFFERS, pageEnd),
+      // A keyset cursor can sit anywhere in the result set, so it needs the
+      // full fetch just like an unsupported sort or filter.
+      max: (needsFullSet || pagination.cursor) ? MAX_OFFERS : Math.min(MAX_OFFERS, pageEnd),
       travelClass: criteria.travelClass && TRAVEL_CLASS[criteria.travelClass],
       nonStop: nonStop || undefined,
       // A zero maximum is invalid upstream; the local filter still applies it.
@@ -303,29 +308,27 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
       includedAirlineCodes: supplierAirlines.length ? supplierAirlines.join(',') : undefined,
       currencyCode: 'USD',
       throwOnError: true,
-    });
-    const offers = await this.getClient().searchFlights(
-      {
-        originLocationCode: criteria.from,
-        destinationLocationCode: criteria.to,
-        departureDate: criteria.date,
-        adults: Math.max(1, criteria.passengers || 1),
-        max: pagination.limit,
-      },
-      { signal: options.signal },
-    );
-
+    }, { signal: options.signal });
     const seen = new Set<string>();
-    const page = offers
+    const ordered = offers
       .filter((offer) => offer.price?.currency === 'USD')
       .map((offer) => ({ offer, flight: mapAmadeusOfferToFlight(offer) }))
       .filter((mapped): mapped is MappedOffer => mapped.flight !== null)
       .filter(({ flight }) => matchesCriteria(flight, criteria, supplierAirlines))
-      .sort(
-        (a, b) => (sortValue(a.flight, sortBy) - sortValue(b.flight, sortBy)) * direction,
-      )
-      .filter(({ flight }) => !seen.has(flight.id) && Boolean(seen.add(flight.id)))
-      .slice(pagination.offset, pageEnd);
+      .sort((a, b) => {
+        const diff = (sortValue(a.flight, sortBy) - sortValue(b.flight, sortBy)) * direction;
+        // Id tiebreak is always ascending, matching the repository providers.
+        return diff !== 0 ? diff : a.flight.id < b.flight.id ? -1 : a.flight.id > b.flight.id ? 1 : 0;
+      })
+      .filter(({ flight }) => !seen.has(flight.id) && Boolean(seen.add(flight.id)));
+
+    // Keyset cursors seek past the cursor row; legacy offset cursors slice.
+    const positioned = pagination.cursor
+      ? ordered.filter(({ flight }) =>
+          isAfterKeysetCursor(flight, pagination.cursor!, sortBy, resolvedSortOrder),
+        )
+      : ordered.slice(pagination.offset);
+    const page = positioned.slice(0, pagination.limit);
 
     return this.offerStore.saveAll(AMADEUS_PROVIDER, page);
   }

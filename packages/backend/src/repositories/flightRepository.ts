@@ -8,6 +8,7 @@ import {
   FlightSortBy,
   SortOrder,
 } from '../types/flight';
+import { isAfterKeysetCursor } from '../services/flightSortKey';
 
 export interface FlightRepository {
   searchFlights(criteria: FlightSearchCriteria, pagination: FlightPagination): Promise<Flight[]>;
@@ -229,12 +230,22 @@ export class PostgresFlightRepository implements FlightRepository {
     const sortColumn = sortColumnMap[criteria.sortBy];
     const sortOrder = (criteria.sortOrder || sortOrderDefault(criteria.sortBy)).toUpperCase() as 'ASC' | 'DESC';
 
+    // Keyset pagination: seek directly to the row after the cursor position so
+    // pages are stable under concurrent inserts and price updates. The id
+    // tiebreak is always ascending, matching `ORDER BY <sort> <dir>, id ASC`.
+    if (pagination.cursor) {
+      const keysetOperator = sortOrder === 'ASC' ? '>' : '<';
+      whereClauses.push(
+        `(${sortColumn} ${keysetOperator} $${index}` +
+          ` OR (${sortColumn} = $${index} AND id > $${index + 1}))`,
+      );
+      values.push(pagination.cursor.sortValue, pagination.cursor.id);
+      index += 2;
+    }
+
     const limitPlaceholder = `$${index}`;
     values.push(pagination.limit);
     index += 1;
-
-    const offsetPlaceholder = `$${index}`;
-    values.push(pagination.offset);
 
     const queryText = `
       SELECT
@@ -253,9 +264,11 @@ export class PostgresFlightRepository implements FlightRepository {
       FROM flights
       WHERE ${whereClauses.join(' AND ')}
       ORDER BY ${sortColumn} ${sortOrder}, id ASC
-      LIMIT ${limitPlaceholder}
-      OFFSET ${offsetPlaceholder}
+      LIMIT ${limitPlaceholder}${pagination.cursor ? '' : `\n      OFFSET $${index}`}
     `;
+    if (!pagination.cursor) {
+      values.push(pagination.offset);
+    }
 
     const endTimer = databaseQueryDuration.startTimer({
       operation: 'search_flights',
@@ -321,6 +334,13 @@ export class InMemoryFlightRepository implements FlightRepository {
       .filter((flight) => criteria.durationMax === undefined || flight.duration <= criteria.durationMax)
       .sort((left, right) => compareFlights(left, right, criteria.sortBy, sortOrder));
 
-    return filtered.slice(pagination.offset, pagination.offset + pagination.limit);
+    // Keyset cursors seek past the cursor row; legacy offset cursors slice.
+    const afterCursor = pagination.cursor
+      ? filtered.filter((flight) =>
+          isAfterKeysetCursor(flight, pagination.cursor!, criteria.sortBy, sortOrder),
+        )
+      : filtered.slice(pagination.offset);
+
+    return afterCursor.slice(0, pagination.limit);
   }
 }

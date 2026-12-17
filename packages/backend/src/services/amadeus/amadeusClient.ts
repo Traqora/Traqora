@@ -257,52 +257,9 @@ export class AmadeusAnalyticsClient {
   /**
    * Search for flights.
    *
-   * Failures are logged and reported as an empty list unless `throwOnError` is
-   * set, which callers need when "no offers" and "supplier down" must differ.
-   */
-  async searchFlights(params: {
-    originLocationCode: string;
-    destinationLocationCode: string;
-    departureDate: string;
-    adults: number;
-    max?: number;
-    travelClass?: AmadeusTravelClass;
-    nonStop?: boolean;
-    /** Whole units of `currencyCode`, per traveler. */
-    maxPrice?: number;
-    /** Comma-separated IATA airline codes. */
-    includedAirlineCodes?: string;
-    currencyCode?: string;
-    throwOnError?: boolean;
-  }): Promise<AmadeusFlightData[]> {
-    try {
-      const token = await this.authenticate();
-
-      const response = await this.executeWithResilience('searchFlights', async () => {
-        return this.axiosInstance.get<{
-          data: AmadeusFlightData[];
-          dictionaries?: Record<string, any>;
-        }>('/v2/shopping/flight-offers', {
-          params: {
-            originLocationCode: params.originLocationCode,
-            destinationLocationCode: params.destinationLocationCode,
-            departureDate: params.departureDate,
-            adults: params.adults,
-            max: params.max || 50,
-            // axios drops undefined params, so unset filters are not sent.
-            travelClass: params.travelClass,
-            nonStop: params.nonStop,
-            maxPrice: params.maxPrice,
-            includedAirlineCodes: params.includedAirlineCodes,
-            currencyCode: params.currencyCode,
-          },
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-      });
-   * Rejects with a SupplierError when the supplier cannot answer, so an outage is
-   * never mistaken for "no flights".
+   * Rejects with a SupplierError when the supplier cannot answer, so an outage
+   * is never mistaken for "no flights". Pass `throwOnError: false` to get an
+   * empty list instead.
    */
   async searchFlights(
     params: {
@@ -311,6 +268,14 @@ export class AmadeusAnalyticsClient {
       departureDate: string;
       adults: number;
       max?: number;
+      travelClass?: AmadeusTravelClass;
+      nonStop?: boolean;
+      /** Whole units of `currencyCode`, per traveler. */
+      maxPrice?: number;
+      /** Comma-separated IATA airline codes. */
+      includedAirlineCodes?: string;
+      currencyCode?: string;
+      throwOnError?: boolean;
     },
     options: SupplierCallOptions = {},
   ): Promise<AmadeusFlightData[]> {
@@ -327,6 +292,12 @@ export class AmadeusAnalyticsClient {
           departureDate: params.departureDate,
           adults: params.adults,
           max: params.max || 50,
+          // axios drops undefined params, so unset filters are not sent.
+          travelClass: params.travelClass,
+          nonStop: params.nonStop,
+          maxPrice: params.maxPrice,
+          includedAirlineCodes: params.includedAirlineCodes,
+          currencyCode: params.currencyCode,
         },
         options,
       );
@@ -345,6 +316,7 @@ export class AmadeusAnalyticsClient {
       } else {
         logger.error('Amadeus flight search failed', { ...this.describeFailure(error), params });
       }
+      if (params.throwOnError === false) return [];
       throw error;
     }
   }

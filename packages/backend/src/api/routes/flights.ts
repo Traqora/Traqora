@@ -9,7 +9,13 @@ import { FareRulesService, FareClass } from "../../services/fareRulesService";
 import { FlightProviderUnavailableError } from "../../services/failoverFlightDataProvider";
 import { SupplierError } from "../../services/supplier/supplierErrors";
 import { clientDisconnectSignal } from "../../utils/clientDisconnect";
-import { BadRequestError } from "../../utils/errors";
+import { BadRequestError, NotFoundError, TooManyRequestsError } from "../../utils/errors";
+import { convertFlightSearchResultCurrency } from "../../services/flightSearchCurrency";
+import {
+  SearchJobLimitError,
+  SearchJobRequest,
+  SearchJobService,
+} from "../../services/searchJobService";
 import {
   AirportCodeError,
   requireAirport,
@@ -145,10 +151,42 @@ const toSearchError = (error: any, fallback: string): Error => {
   return new BadRequestError(error.message || fallback);
 };
 
+type ParsedSearchQuery = z.infer<typeof searchQuerySchema>;
+
+/** Maps the validated query/body shape onto the service's search criteria. */
+const toSearchRequest = (q: ParsedSearchQuery): SearchJobRequest => ({
+  from: q.origin || q.from || "",
+  to: q.destination || q.to || "",
+  date: q.date,
+  passengers: q.passengers,
+  travelClass: q.class,
+  priceMin: q.price_min,
+  priceMax: q.price_max,
+  airlines: q.airlines,
+  stops: q.stops,
+  durationMax: q.duration_max,
+  sortBy: q.sort,
+  sortOrder: q.sort_order,
+  cursor: q.cursor,
+  pageSize: q.page_size,
+  currency: q.currency,
+});
+
+const assertValidPriceRange = (q: ParsedSearchQuery) => {
+  if (
+    q.price_min !== undefined &&
+    q.price_max !== undefined &&
+    q.price_min > q.price_max
+  ) {
+    throw new BadRequestError("price_min must be less than or equal to price_max");
+  }
+};
+
 export const createFlightRoutes = (
   flightSearchService: FlightSearchService,
   searchRateLimitMiddleware?: (req: Request, res: Response, next: NextFunction) => Promise<void>,
   flexibleSearchService: FlexibleSearchService = createFlexibleSearchService(flightSearchService),
+  searchJobService?: SearchJobService,
 ) => {
   const router = Router();
   const currencyService = CurrencyService.getInstance();
@@ -179,76 +217,176 @@ export const createFlightRoutes = (
     res.json({ success: true, data: searchAirports(q) });
   }));
 
+  /** Shared executor for the synchronous one-way search endpoints. */
+  const executeOneWaySearch = async (q: ParsedSearchQuery, res: Response) => {
+    assertValidPriceRange(q);
+
+    const signal = clientDisconnectSignal(res);
+    const { currency: _currency, ...criteria } = toSearchRequest(q);
+
+    try {
+      const result = await flightSearchService.searchFlights(criteria, { signal });
+      const converted = await convertFlightSearchResultCurrency(result, q.currency);
+      return res.status(200).json(converted);
+    } catch (error: any) {
+      // Nobody is left to answer.
+      if (signal.aborted) return;
+      throw toSearchError(error, "Invalid request");
+    }
+  };
+
   router.get("/search", asyncHandler(async (req, res) => {
     const parsed = searchQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       throw new BadRequestError("Invalid search query parameters", parsed.error.flatten());
     }
 
-    const q = parsed.data;
-    if (
-      q.price_min !== undefined &&
-      q.price_max !== undefined &&
-      q.price_min > q.price_max
-    ) {
-      throw new BadRequestError("price_min must be less than or equal to price_max");
-    }
-
-    const targetCurrency = q.currency.toUpperCase();
-
-    const signal = clientDisconnectSignal(res);
-
-    try {
-      const result = await flightSearchService.searchFlights({
-        from: q.origin || q.from || "",
-        to: q.destination || q.to || "",
-        date: q.date,
-        passengers: q.passengers,
-        travelClass: q.class,
-        priceMin: q.price_min,
-        priceMax: q.price_max,
-        airlines: q.airlines,
-        stops: q.stops,
-        durationMax: q.duration_max,
-        sortBy: q.sort,
-        sortOrder: q.sort_order,
-        cursor: q.cursor,
-        pageSize: q.page_size,
-      }, { signal });
-
-      if (targetCurrency !== "USD") {
-        const convertedData = await Promise.all(
-          result.data.map(async (flight) => {
-            const usdPrice = flight.pricing.usd;
-            const xlmPrice = flight.pricing.xlm;
-            try {
-              const conversion = await currencyService.convert(usdPrice, "USD", targetCurrency);
-              return {
-                ...flight,
-                price: conversion.total,
-                pricing: {
-                  ...flight.pricing,
-                  [targetCurrency.toLowerCase()]: conversion.total,
-                  usd: usdPrice,
-                  xlm: xlmPrice,
-                },
-                currency: targetCurrency,
-              };
-            } catch {
-              return flight;
-            }
-          }),
-        );
-        return res.status(200).json({ ...result, data: convertedData });
-      }
-
-      return res.status(200).json(result);
-    } catch (error: any) {
-      // Nobody is left to answer.
-      if (signal.aborted) return;
-      throw toSearchError(error, "Invalid request");
-    }
+    return executeOneWaySearch(parsed.data, res);
   }));
+
+  // Dedicated one-way search endpoint: same contract as GET /search but takes
+  // the criteria as a JSON body, which suits clients that build complex
+  // queries programmatically.
+  router.post("/search/one-way", asyncHandler(async (req, res) => {
+    const parsed = searchQuerySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestError("Invalid one-way search parameters", parsed.error.flatten());
+    }
+
+    return executeOneWaySearch(parsed.data, res);
+  }));
+
+  if (searchJobService) {
+    const jobOwnerKey = (req: Request): string =>
+      (req.user as { id?: string } | undefined)?.id ??
+      req.user?.walletAddress ??
+      req.ip ??
+      "unknown";
+
+    const parseJobRequest = (body: unknown): SearchJobRequest => {
+      const parsed = searchQuerySchema.safeParse(body ?? {});
+      if (!parsed.success) {
+        throw new BadRequestError("Invalid search job parameters", parsed.error.flatten());
+      }
+      assertValidPriceRange(parsed.data);
+      return toSearchRequest(parsed.data);
+    };
+
+    router.post(
+      "/search/jobs",
+      asyncHandler(async (req: Request, res: Response) => {
+        const request = parseJobRequest(req.body);
+        try {
+          const job = searchJobService.startJob(request, jobOwnerKey(req));
+          return res.status(202).json({ success: true, data: job });
+        } catch (error) {
+          if (error instanceof SearchJobLimitError) {
+            throw new TooManyRequestsError(error.message);
+          }
+          throw error;
+        }
+      }),
+    );
+
+    router.get(
+      "/search/jobs/:id",
+      asyncHandler(async (req: Request, res: Response) => {
+        const job = searchJobService.getJob(req.params.id, jobOwnerKey(req));
+        if (!job) {
+          throw new NotFoundError("Search job not found");
+        }
+        return res.json({ success: true, data: job });
+      }),
+    );
+
+    // Server-Sent Events stream of job progress. Events are replayed from the
+    // job's buffer so a client that connects late still sees the full history;
+    // the stream closes after the terminal event.
+    router.get(
+      "/search/jobs/:id/events",
+      asyncHandler(async (req: Request, res: Response) => {
+        const ownerKey = jobOwnerKey(req);
+        const jobId = req.params.id;
+        if (!searchJobService.getJob(jobId, ownerKey)) {
+          throw new NotFoundError("Search job not found");
+        }
+
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.flushHeaders?.();
+
+        let lastSeq = 0;
+        let finished = false;
+
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearInterval(pollTimer);
+          clearInterval(heartbeatTimer);
+          res.end();
+        };
+
+        const sendEvent = (event: {
+          seq: number;
+          type: string;
+          status?: string;
+          stage?: string;
+          progress?: number;
+          message?: string;
+          at: string;
+        }) => {
+          res.write(`id: ${event.seq}\n`);
+          res.write(`event: ${event.type}\n`);
+          res.write(`data: ${JSON.stringify(event)}\n\n`);
+          if (
+            event.type === "result" ||
+            event.type === "error" ||
+            event.status === "cancelled" ||
+            event.status === "failed" ||
+            event.status === "completed"
+          ) {
+            // Let the terminal frame flush before closing.
+            setTimeout(finish, 50);
+          }
+        };
+
+        const pollTimer = setInterval(() => {
+          const current = searchJobService.getJob(jobId, ownerKey);
+          if (!current) {
+            finish();
+            return;
+          }
+          for (const event of current.events) {
+            if (event.seq > lastSeq) {
+              lastSeq = event.seq;
+              sendEvent(event);
+            }
+          }
+        }, 200);
+
+        const heartbeatTimer = setInterval(() => {
+          res.write(": heartbeat\n\n");
+        }, 15_000);
+
+        req.on("close", finish);
+      }),
+    );
+
+    router.post(
+      "/search/jobs/:id/cancel",
+      asyncHandler(async (req: Request, res: Response) => {
+        const job = searchJobService.cancelJob(req.params.id, jobOwnerKey(req));
+        if (!job) {
+          throw new NotFoundError("Search job not found");
+        }
+        return res.json({ success: true, data: job });
+      }),
+    );
+  }
 
   router.post(
     "/multi-city",

@@ -23,6 +23,24 @@ import { tenantAnalyticsRoutes } from './api/routes/admin/tenantAnalytics';
 import { analyticsAuditRoutes } from './api/routes/admin/analyticsAudit';
 import { collaborationRoutes } from './api/routes/collaboration';
 import { authRoutes } from './api/routes/auth';
+import { alertRoutes } from './api/routes/alerts';
+import { reviewRoutes } from './api/routes/reviews';
+import { flightStatusRoutes } from './api/routes/flightStatus';
+import { analyticsRoutes } from './api/routes/analytics';
+import { auditRoutes } from './api/routes/audit';
+import disputeRoutes from './api/routes/disputes';
+import serviceRoutes from './api/routes/services';
+import ancillaryRoutes from './api/routes/ancillary';
+import contractEventRoutes from './api/routes/contract-events';
+import transactionRoutes from './api/routes/transactions';
+import checkinRoutes from './api/routes/checkin';
+import journeyRoutes from './api/routes/journeys';
+import notificationRoutes from './api/routes/notifications';
+import { carbonRoutes } from './api/routes/carbon';
+import { trackingRoutes } from './api/routes/tracking';
+import { feedbackRoutes } from './api/routes/feedback';
+import { stellarExpertRoutes } from './api/routes/stellarExpert';
+import { createCurrencyRoutes } from './api/routes/currencies';
 
 // @ts-ignore
 import swaggerUi from 'swagger-ui-express';
@@ -36,6 +54,10 @@ import {
   createDefaultFlightSearchService,
   FlightSearchService,
 } from './services/flightSearchService';
+import {
+  createSearchJobService,
+  SearchJobService,
+} from './services/searchJobService';
 import { errorHandler, asyncHandler } from './utils/errorHandler';
 import { logger } from './utils/logger';
 import { cspMiddleware } from './middleware/csp';
@@ -61,6 +83,7 @@ import { auditLog as auditLogger } from './middleware/audit';
 
 export interface AppOptions {
   flightSearchService?: FlightSearchService;
+  searchJobService?: SearchJobService;
   globalRateLimit?: false | Partial<IpRateLimitOptions>;
   tieredRateLimit?: false | Partial<TieredRateLimitOptions>;
   searchRateLimit?: false | Partial<IpRateLimitOptions>;
@@ -75,6 +98,8 @@ export const createApp = async (options: AppOptions = {}) => {
   }
 
   const flightSearchService = options.flightSearchService || createDefaultFlightSearchService();
+  const searchJobService =
+    options.searchJobService || createSearchJobService(flightSearchService);
 
   const globalRateLimitMiddleware =
     options.globalRateLimit === false
@@ -189,8 +214,8 @@ export const createApp = async (options: AppOptions = {}) => {
 
 
   app.use('/api/v1/auth', validateRequest('/api/v1/auth/challenge'), validateRequest('/api/v1/auth/verify'), validateRequest('/api/v1/auth/refresh'), authRoutes);
-  app.use('/api/v1/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware));
-  app.use('/api/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware));
+  app.use('/api/v1/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware, undefined, searchJobService));
+  app.use('/api/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware, undefined, searchJobService));
   app.use('/api/v1/flight-status', requireAuth, createFlightRoutes(flightSearchService));
   app.use('/api/v1/bookings', requireAuth, validateRequest('/api/v1/bookings'), bookingRoutes);
   app.use('/api/v1/refunds', requireAuth, validateRequest('/api/v1/refunds/request'), refundRoutes);

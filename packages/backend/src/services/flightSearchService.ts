@@ -8,12 +8,15 @@ import {
 } from '../repositories/flightRepository';
 import {
   EnrichedFlight,
+  FlightKeysetCursor,
   FlightSearchCriteria,
   FlightSearchResponse,
   SortOrder,
 } from '../types/flight';
+import { flightSortValue } from './flightSortKey';
 import {
   FlightSearchOptions,
+  FlightSearchStage,
   OffchainFlightDataProvider,
   RepositoryOffchainFlightDataProvider,
 } from './offchainFlightDataProvider';
@@ -29,7 +32,19 @@ import { measureAsync } from './metrics';
 import { buildFlightSearchCacheKey, getFlightSearchCache, getOrSetFlightSearchCache } from './cache';
 
 interface CursorPayload {
+  /** Legacy offset pagination (pre-keyset cursors). */
+  offset?: number;
+  /** Keyset position: value of the sort column + id tiebreaker on the last row. */
+  k?: { v: number | string; id: string };
+  /** Sort binding — a cursor is only valid for the search shape that produced it. */
+  s?: FlightSearchCriteria['sortBy'];
+  o?: SortOrder;
+  p?: number;
+}
+
+interface DecodedCursor {
   offset: number;
+  keyset?: FlightKeysetCursor;
 }
 
 const defaultSortOrder = (sortBy: FlightSearchCriteria['sortBy']): SortOrder => {
@@ -40,7 +55,7 @@ const encodeCursor = (payload: CursorPayload): string => {
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
 };
 
-const decodeCursor = (cursor?: string): CursorPayload => {
+const decodeCursor = (cursor: string | undefined, criteria: FlightSearchCriteria): DecodedCursor => {
   if (!cursor) {
     return { offset: 0 };
   }
@@ -49,11 +64,26 @@ const decodeCursor = (cursor?: string): CursorPayload => {
     const decoded = Buffer.from(cursor, 'base64url').toString('utf8');
     const parsed = JSON.parse(decoded) as CursorPayload;
 
-    if (typeof parsed.offset !== 'number' || parsed.offset < 0) {
-      throw new Error('Invalid cursor offset');
+    // Legacy offset cursors remain valid for backwards compatibility.
+    if (parsed.k === undefined) {
+      if (typeof parsed.offset !== 'number' || parsed.offset < 0) {
+        throw new Error('Invalid cursor offset');
+      }
+      return { offset: parsed.offset };
     }
 
-    return parsed;
+    const keyset = parsed.k;
+    if (
+      typeof keyset.id !== 'string' ||
+      (typeof keyset.v !== 'number' && typeof keyset.v !== 'string') ||
+      parsed.s !== criteria.sortBy ||
+      parsed.o !== criteria.sortOrder ||
+      parsed.p !== criteria.pageSize
+    ) {
+      throw new Error('Invalid cursor value');
+    }
+
+    return { offset: 0, keyset: { sortValue: keyset.v, id: keyset.id } };
   } catch (_error) {
     throw new Error('Invalid cursor value');
   }
@@ -119,14 +149,20 @@ export class FlightSearchService {
     normalizedCriteria: FlightSearchCriteria,
     options: FlightSearchOptions
   ): Promise<FlightSearchResponse> {
-    const { offset } = decodeCursor(normalizedCriteria.cursor);
+    const { offset, keyset } = decodeCursor(normalizedCriteria.cursor, normalizedCriteria);
+    const report = (stage: FlightSearchStage, progress: number, message?: string) => {
+      options.onProgress?.({ stage, progress, message });
+    };
 
+    report('provider_search', 0.1);
     const flights = await measureAsync('flight_search', 'provider_search', () =>
       this.provider.search(normalizedCriteria, {
         limit: normalizedCriteria.pageSize + 1,
         offset,
+        cursor: keyset,
       }, options)
     );
+    report('provider_search', 0.6, `${flights.length} offer(s) retrieved`);
 
     // The repository provider cannot be interrupted, so check before starting the registry lookups.
     if (options.signal?.aborted) {
@@ -136,9 +172,14 @@ export class FlightSearchService {
     const hasMore = flights.length > normalizedCriteria.pageSize;
     const pageFlights = hasMore ? flights.slice(0, normalizedCriteria.pageSize) : flights;
 
+    report('registry_lookup', 0.7);
     const onChainStates = await measureAsync('flight_search', 'registry_state_lookup', () =>
       this.registryService.getStates(pageFlights)
     );
+    if (options.signal?.aborted) {
+      throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+    }
+    report('enrichment', 0.85);
     const enrichedFlights: EnrichedFlight[] = pageFlights.reduce<EnrichedFlight[]>((acc, flight) => {
       const state = onChainStates[flight.id];
       if (!state?.listed || !state.reservable || state.available_seats < normalizedCriteria.passengers) {
@@ -163,11 +204,24 @@ export class FlightSearchService {
       return acc;
     }, []);
 
+    // The cursor is a keyset position on the last raw provider row, so it stays
+    // valid even when on-chain enrichment filters flights out of the page.
+    const lastPageFlight = pageFlights[pageFlights.length - 1];
+    report('completed', 1);
+
     const response: FlightSearchResponse = {
       data: enrichedFlights,
       pagination: {
-        next_cursor: hasMore
-          ? encodeCursor({ offset: offset + normalizedCriteria.pageSize })
+        next_cursor: hasMore && lastPageFlight
+          ? encodeCursor({
+              k: {
+                v: flightSortValue(lastPageFlight, normalizedCriteria.sortBy),
+                id: lastPageFlight.id,
+              },
+              s: normalizedCriteria.sortBy,
+              o: normalizedCriteria.sortOrder,
+              p: normalizedCriteria.pageSize,
+            })
           : null,
         has_more: hasMore,
         page_size: normalizedCriteria.pageSize,

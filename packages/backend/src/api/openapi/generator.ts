@@ -1,9 +1,22 @@
-// @ts-ignore
-import { generateOpenApiDocument } from 'zod-to-openapi';
 import { challengeSchema, verifySchema, refreshSchema, createBookingSchema, createRefundSchema } from '../schemas';
 
-// @ts-ignore
-import type { OpenAPIObject } from 'zod-to-openapi';
+interface OpenApiDocumentConfig {
+  info: { title: string; version: string; description?: string };
+  components?: Record<string, unknown>;
+  paths: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/**
+ * The document is authored as a plain OpenAPI object; this only stamps the
+ * spec version. (The old `zod-to-openapi` helper was dropped with the
+ * dependency — the schemas referenced below are embedded as documentation
+ * hints, not validated request schemas.)
+ */
+const generateOpenApiDocument = (config: OpenApiDocumentConfig) => ({
+  openapi: '3.0.0',
+  ...config,
+});
 
 // Define OpenAPI document configuration
 const openApiDocument = generateOpenApiDocument({

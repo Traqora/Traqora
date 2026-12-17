@@ -41,6 +41,8 @@ export interface Flight {
 }
 
 export interface EnrichedFlight extends Flight {
+  /** Currency the displayed `price`/`pricing` values are denominated in. */
+  currency?: string;
   pricing: {
     usd: number;
     xlm: number;
@@ -78,7 +80,23 @@ export interface FlightSearchResponse {
   pagination: CursorPaginationMeta;
 }
 
+/**
+ * Keyset ("seek") position for stable cursor pagination.
+ *
+ * `sortValue` is the value of the active sort column on the last row of the
+ * previous page; `id` is the ascending tiebreaker. Because the position is a
+ * row value rather than an offset, pages stay stable when flights are inserted,
+ * removed or repriced between requests.
+ */
+export interface FlightKeysetCursor {
+  sortValue: number | string;
+  id: string;
+}
+
 export interface FlightPagination {
   limit: number;
+  /** Legacy offset, still honoured by providers that only support it. */
   offset: number;
+  /** Keyset position; when present it takes precedence over `offset`. */
+  cursor?: FlightKeysetCursor;
 }
