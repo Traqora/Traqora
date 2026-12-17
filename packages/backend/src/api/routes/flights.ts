@@ -6,6 +6,9 @@ import { z } from "zod";
 import { FlightSearchService } from "../../services/flightSearchService";
 import { CurrencyService } from "../../services/currencyService";
 import { FareRulesService, FareClass } from "../../services/fareRulesService";
+import { FlightProviderUnavailableError } from "../../services/failoverFlightDataProvider";
+import { SupplierError } from "../../services/supplier/supplierErrors";
+import { clientDisconnectSignal } from "../../utils/clientDisconnect";
 import { BadRequestError } from "../../utils/errors";
 import {
   AirportCodeError,
@@ -135,6 +138,13 @@ const savedSearchSchema = searchMemoryPayloadSchema.extend({
 
 const HISTORY_LIMIT = 10;
 
+/** Supplier failures keep their documented code and status; anything else is a bad request. */
+const toSearchError = (error: any, fallback: string): Error => {
+  if (error instanceof FlightProviderUnavailableError) return error.supplierError;
+  if (error instanceof SupplierError) return error;
+  return new BadRequestError(error.message || fallback);
+};
+
 export const createFlightRoutes = (
   flightSearchService: FlightSearchService,
   searchRateLimitMiddleware?: (req: Request, res: Response, next: NextFunction) => Promise<void>,
@@ -186,6 +196,8 @@ export const createFlightRoutes = (
 
     const targetCurrency = q.currency.toUpperCase();
 
+    const signal = clientDisconnectSignal(res);
+
     try {
       const result = await flightSearchService.searchFlights({
         from: q.origin || q.from || "",
@@ -202,7 +214,7 @@ export const createFlightRoutes = (
         sortOrder: q.sort_order,
         cursor: q.cursor,
         pageSize: q.page_size,
-      });
+      }, { signal });
 
       if (targetCurrency !== "USD") {
         const convertedData = await Promise.all(
@@ -232,7 +244,9 @@ export const createFlightRoutes = (
 
       return res.status(200).json(result);
     } catch (error: any) {
-      throw new BadRequestError(error.message || "Invalid request");
+      // Nobody is left to answer.
+      if (signal.aborted) return;
+      throw toSearchError(error, "Invalid request");
     }
   }));
 
@@ -246,6 +260,8 @@ export const createFlightRoutes = (
 
       const { segments, passengers, sortBy, sortOrder } = parsed.data;
 
+      const signal = clientDisconnectSignal(res);
+
       try {
         const itinerary = await flexibleSearchService.searchMultiCity({
           segments: segments.map((s) => ({
@@ -258,11 +274,12 @@ export const createFlightRoutes = (
           passengers,
           sortBy,
           sortOrder,
-        });
+        }, { signal });
 
         return res.status(200).json({ success: true, data: itinerary });
       } catch (error: any) {
-        throw new BadRequestError(error.message || "Invalid multi-city request");
+        if (signal.aborted) return;
+        throw toSearchError(error, "Invalid multi-city request");
       }
     }),
   );

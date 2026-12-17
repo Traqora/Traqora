@@ -29,6 +29,7 @@ import {
   mapAmadeusOfferToFlight,
   parseIsoDurationMinutes,
 } from '../src/services/amadeus/amadeusFlightDataProvider';
+import { SupplierError } from '../src/services/supplier/supplierErrors';
 import type { AmadeusFlightData } from '../src/types/flightSync';
 import { Flight, FlightPagination, FlightSearchCriteria } from '../src/types/flight';
 
@@ -130,6 +131,35 @@ describe('FailoverFlightDataProvider (#779)', () => {
       expect(error.message).toContain('primary');
       expect(error.message).toContain('secondary');
     }
+  });
+
+  it('gives the client the supplier failure without the attempt trail (#1043)', async () => {
+    const provider = new FailoverFlightDataProvider([
+      makeProvider('primary', jest.fn().mockRejectedValue(new Error('db password=hunter2'))),
+      makeProvider('secondary', jest.fn().mockRejectedValue(new SupplierError('SUPPLIER_TIMEOUT'))),
+    ]);
+
+    const error = await provider.search(criteria, pagination).catch((e) => e);
+    expect(error.supplierError.code).toBe('SUPPLIER_TIMEOUT');
+    expect(error.supplierError.message).not.toMatch(/hunter2|primary|secondary/);
+  });
+
+  it('does not try the next provider once the caller has aborted (#1045)', async () => {
+    const controller = new AbortController();
+    const primary = jest.fn().mockImplementation(async () => {
+      controller.abort();
+      throw new Error('aborted');
+    });
+    const secondary = jest.fn();
+    const provider = new FailoverFlightDataProvider([
+      makeProvider('primary', primary),
+      makeProvider('secondary', secondary),
+    ]);
+
+    await expect(
+      provider.search(criteria, pagination, { signal: controller.signal }),
+    ).rejects.toMatchObject({ code: 'SUPPLIER_REQUEST_CANCELLED' });
+    expect(secondary).not.toHaveBeenCalled();
   });
 
   it('respects chain priority when every provider succeeds', async () => {
@@ -279,6 +309,7 @@ describe('AmadeusFlightDataProvider (#779 secondary)', () => {
         adults: 1,
         max: 10,
       }),
+      { signal: undefined },
     );
     expect(flights).toHaveLength(1);
     expect(flights[0].airline).toBe('AA');

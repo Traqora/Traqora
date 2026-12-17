@@ -12,10 +12,10 @@
  *     chain when configured, so development/test environments without
  *     credentials keep the single-provider behaviour.
  *
- *   search(criteria, pagination) : translates every FlightSearchCriteria field
- *     to the flight-offers API, maps the offers to the shared Flight shape and
- *     persists each returned offer (#1042, #1050). Throws whatever the client
- *     throws, so FailoverFlightDataProvider can tell an outage from no results.
+ *   search(criteria, pagination) : maps FlightSearchCriteria onto the Amadeus
+ *     flight-offers search and converts each offer into the shared Flight
+ *     shape (see mapAmadeusOfferToFlight). Throws the client's SupplierError —
+ *     failover handling is the FailoverFlightDataProvider's job, not ours.
  *
  * Request mapping
  * ---------------
@@ -59,6 +59,9 @@ import { resolveSegmentCarriers } from '../carrierIdentity';
 import { retainSegmentFareAndCabin } from '../flightOfferSegments';
 import { SupplierOfferStore, supplierOfferStore } from '../supplierOfferStore';
 import { AmadeusAnalyticsClient, AmadeusTravelClass } from './amadeusClient';
+import { FlightSearchOptions, OffchainFlightDataProvider } from '../offchainFlightDataProvider';
+import { getSharedSupplierRateLimiter } from '../supplier/supplierRateLimiter';
+\
 
 /** Minimal config surface — keeps the provider testable without env vars. */
 export interface AmadeusConfigSource {
@@ -66,6 +69,11 @@ export interface AmadeusConfigSource {
   clientSecret?: string;
   baseUrl?: string;
   timeout?: number;
+  supplierDeadlineMs?: number;
+  supplierMaxRetries?: number;
+  supplierMaxConcurrent?: number;
+  supplierMaxQueue?: number;
+  supplierMaxRequestsPerSecond?: number;
 }
 
 export const AMADEUS_PROVIDER = 'amadeus';
@@ -240,6 +248,13 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
         clientSecret: this.cfg.clientSecret as string,
         baseUrl: this.cfg.baseUrl,
         timeout: this.cfg.timeout,
+        deadlineMs: this.cfg.supplierDeadlineMs,
+        retryOptions: { retries: this.cfg.supplierMaxRetries },
+        rateLimiter: getSharedSupplierRateLimiter(`amadeus:${this.cfg.clientId}`, {
+          maxConcurrent: this.cfg.supplierMaxConcurrent,
+          maxQueue: this.cfg.supplierMaxQueue,
+          maxRequestsPerSecond: this.cfg.supplierMaxRequestsPerSecond,
+        }),
       });
     }
     return this.client;
@@ -248,6 +263,7 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
   async search(
     criteria: FlightSearchCriteria,
     pagination: FlightPagination,
+    options: FlightSearchOptions = {},
   ): Promise<Flight[]> {
     if (!this.isConfigured()) {
       throw new Error('Amadeus provider is not configured (missing AMADEUS_CLIENT_ID/AMADEUS_CLIENT_SECRET)');
@@ -288,6 +304,16 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
       currencyCode: 'USD',
       throwOnError: true,
     });
+    const offers = await this.getClient().searchFlights(
+      {
+        originLocationCode: criteria.from,
+        destinationLocationCode: criteria.to,
+        departureDate: criteria.date,
+        adults: Math.max(1, criteria.passengers || 1),
+        max: pagination.limit,
+      },
+      { signal: options.signal },
+    );
 
     const seen = new Set<string>();
     const page = offers
