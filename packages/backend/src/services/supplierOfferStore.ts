@@ -105,8 +105,19 @@ export class SupplierOfferStore {
     return offer;
   }
 
-  /** Load a live offer and prove it describes the flight being booked. */
-  async requireForFlight(offerRef: string, flight: FlightEntity): Promise<SupplierOffer> {
+  /**
+   * Load a live offer and prove it describes the flight being booked.
+   *
+   * `enforcePriceMatch` (default true) rejects when the offer price no longer
+   * equals the flight price. Booking flows that run their own reprice
+   * confirmation (#917) pass `false` and evaluate the delta themselves.
+   */
+  async requireForFlight(
+    offerRef: string,
+    flight: FlightEntity,
+    options: { enforcePriceMatch?: boolean } = {},
+  ): Promise<SupplierOffer> {
+    const enforcePriceMatch = options.enforcePriceMatch !== false;
     const offer = await this.requireActive(offerRef);
 
     const sameFlight =
@@ -119,7 +130,7 @@ export class SupplierOfferStore {
     if (!sameFlight) {
       throw new ConflictError('Flight offer does not match the selected flight');
     }
-    if (offer.priceCents !== flight.priceCents) {
+    if (enforcePriceMatch && offer.priceCents !== flight.priceCents) {
       throw new ConflictError('Flight price changed since the offer was issued. Search again.');
     }
     return offer;

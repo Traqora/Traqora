@@ -24,6 +24,11 @@ import type {
 import { getWebSocketServer } from "../websockets/server";
 import { executeIdempotentOperation, hashObject } from "./idempotency";
 import { supplierOfferStore } from "./supplierOfferStore";
+import { evaluateProviderReprice } from "./itineraryRepricing";
+import {
+  buildItinerarySnapshot,
+  SnapshotReprice,
+} from "./itinerarySnapshot";
 
 // ── Booking cancel policy engine (#785) ────────────────────────────────────
 //
@@ -294,6 +299,12 @@ export class BookingOrchestrationService {
     walletAddress?: string;
     /** `offerRef` from search. Offer details are always read from storage. */
     offerRef?: string;
+    /**
+     * Set true when the traveler has explicitly accepted a repriced total
+     * (#917). Without it, a price delta between offer and flight returns 409
+     * `provider_reprice_requires_confirmation` before any seat is taken.
+     */
+    repriceAccepted?: boolean;
   }): Promise<Booking> {
     const requestHash = hashObject({
       flightId: params.flightId,
@@ -316,9 +327,39 @@ export class BookingOrchestrationService {
           if (flight.seatsAvailable <= 0) throw new Error("Flight sold out");
 
           // Verified before a seat is taken, so a bad reference holds nothing.
+          // Price equality is enforced by the reprice gate below instead of
+          // requireForFlight, so a delta can be confirmed rather than failed.
           const offer = params.offerRef
-            ? await supplierOfferStore.requireForFlight(params.offerRef, flight)
+            ? await supplierOfferStore.requireForFlight(params.offerRef, flight, {
+                enforcePriceMatch: false,
+              })
             : null;
+
+          // Offer repricing before commitment (#917): when the provider
+          // confirms a different total than the traveler accepted, stop and
+          // require explicit acceptance of the new price.
+          let reprice: SnapshotReprice | null = null;
+          if (offer && offer.priceCents !== flight.priceCents) {
+            const decision = evaluateProviderReprice(offer.priceCents, flight.priceCents);
+            if (
+              decision.action === "require_traveler_confirmation" &&
+              !params.repriceAccepted
+            ) {
+              throw new ConflictError("Provider reprice requires traveler confirmation", {
+                code: decision.reason,
+                acceptedCents: decision.acceptedCents,
+                confirmedCents: decision.confirmedCents,
+                deltaCents: decision.deltaCents,
+                refreshPath: "/api/v1/flights/search",
+              });
+            }
+            reprice = {
+              acceptedCents: offer.priceCents,
+              confirmedCents: flight.priceCents,
+              deltaCents: flight.priceCents - offer.priceCents,
+              travelerAccepted: params.repriceAccepted === true,
+            };
+          }
 
           const updated = await this.flightRepo
             .createQueryBuilder()
@@ -357,6 +398,11 @@ export class BookingOrchestrationService {
                 supplierOfferId: offer.id,
                 providerOfferId: offer.providerOfferId,
               }),
+              itinerarySnapshot: buildItinerarySnapshot({
+                flight,
+                offer,
+                reprice,
+              }) as unknown as Record<string, unknown>,
             });
 
             const savedBooking = await this.bookingRepo.save(booking);

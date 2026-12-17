@@ -197,12 +197,25 @@ describe('BookingOrchestrationService - Idempotency', () => {
     it('copies the identifier from the stored offer', async () => {
       const requireForFlight = jest
         .spyOn(supplierOfferStore, 'requireForFlight')
-        .mockResolvedValue({ id: 'offer-ref-1', providerOfferId: 'AMA-7' } as SupplierOffer);
+        .mockResolvedValue({
+          id: 'offer-ref-1',
+          providerOfferId: 'AMA-7',
+          priceCents: 50000,
+          currency: 'USD',
+          expiresAt: new Date(Date.now() + 60000),
+          rawOffer: {},
+        } as SupplierOffer);
 
       const booking = await service.createBooking(request);
 
-      expect(requireForFlight).toHaveBeenCalledWith('offer-ref-1', mockFlight);
+      expect(requireForFlight).toHaveBeenCalledWith('offer-ref-1', mockFlight, {
+        enforcePriceMatch: false,
+      });
       expect(booking).toMatchObject({ supplierOfferId: 'offer-ref-1', providerOfferId: 'AMA-7' });
+      expect(booking.itinerarySnapshot).toMatchObject({
+        version: 1,
+        offer: { supplierOfferId: 'offer-ref-1', providerOfferId: 'AMA-7' },
+      });
     });
 
     it('holds no seat and submits nothing when the offer is rejected', async () => {
@@ -215,6 +228,58 @@ describe('BookingOrchestrationService - Idempotency', () => {
       await expect(service.createBooking(request)).rejects.toThrow(/does not match/);
       expect(flightRepo.createQueryBuilder).not.toHaveBeenCalled();
       expect(signAndSubmitCreateBooking).not.toHaveBeenCalled();
+    });
+
+    const offerWithPrice = (priceCents: number) =>
+      ({
+        id: 'offer-ref-1',
+        providerOfferId: 'AMA-7',
+        priceCents,
+        currency: 'USD',
+        expiresAt: new Date(Date.now() + 60000),
+        rawOffer: {},
+      } as SupplierOffer);
+
+    it('rejects a repriced offer until the traveler accepts the new total', async () => {
+      flightRepo.createQueryBuilder.mockClear();
+      signAndSubmitCreateBooking.mockClear();
+      jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockResolvedValue(offerWithPrice(40000)); // flight.priceCents is 50000
+
+      await expect(service.createBooking(request)).rejects.toMatchObject({
+        statusCode: 409,
+        details: expect.objectContaining({
+          code: 'provider_reprice_requires_confirmation',
+          acceptedCents: 40000,
+          confirmedCents: 50000,
+          deltaCents: 10000,
+        }),
+      });
+      expect(flightRepo.createQueryBuilder).not.toHaveBeenCalled();
+      expect(signAndSubmitCreateBooking).not.toHaveBeenCalled();
+    });
+
+    it('books at the confirmed price once repriceAccepted is true', async () => {
+      jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockResolvedValue(offerWithPrice(40000));
+
+      const booking = await service.createBooking({
+        ...request,
+        idempotencyKey: 'idem-reprice-accepted',
+        repriceAccepted: true,
+      });
+
+      expect(booking.amountCents).toBe(50000);
+      expect(booking.itinerarySnapshot).toMatchObject({
+        reprice: {
+          acceptedCents: 40000,
+          confirmedCents: 50000,
+          deltaCents: 10000,
+          travelerAccepted: true,
+        },
+      });
     });
   });
 
