@@ -127,8 +127,8 @@ export const configSchema = z.object({
   stripeSecretKey: z.string().optional(),
   stripeWebhookSecret: z.string().optional(),
 
-  clientId: z.string().optional(),
-  clientSecret: z.string().optional(),
+  clientId: z.string().trim().min(1).optional(),
+  clientSecret: z.string().trim().min(1).optional(),
   baseUrl: z.string().url().optional(),
   timeout: z.number().int().positive().default(30000),
   supplierDeadlineMs: z.number().int().positive().default(30000),
@@ -144,6 +144,34 @@ export const configSchema = z.object({
 
   qualityScanCron: z.string().default('0 2 * * *'),
   archivalJobCron: z.string().default('0 3 * * *'),
+}).superRefine((config, context) => {
+  if (config.clientId && !config.clientSecret) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['clientSecret'],
+      message: 'is required when AMADEUS_CLIENT_ID is configured',
+    });
+  }
+  if (config.clientSecret && !config.clientId) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['clientId'],
+      message: 'is required when AMADEUS_CLIENT_SECRET is configured',
+    });
+  }
+  if (config.baseUrl) {
+    try {
+      if (new URL(config.baseUrl).protocol !== 'https:') {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['baseUrl'],
+          message: 'must use HTTPS',
+        });
+      }
+    } catch {
+      // The URL schema reports malformed values without echoing them.
+    }
+  }
 });
 
 export type Config = z.infer<typeof configSchema>;

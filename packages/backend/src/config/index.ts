@@ -132,8 +132,8 @@ const readConfigFromEnv = (): Config => {
     stripeSecretKey: process.env.STRIPE_SECRET_KEY,
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
 
-    clientId: process.env.AMADEUS_CLIENT_ID,
-    clientSecret: process.env.AMADEUS_CLIENT_SECRET,
+    clientId: process.env.AMADEUS_CLIENT_ID?.trim() || undefined,
+    clientSecret: process.env.AMADEUS_CLIENT_SECRET?.trim() || undefined,
     baseUrl: (process.env.AMADEUS_BASE_URL || '') || undefined,
     timeout: parseInteger(process.env.AMADEUS_TIMEOUT_MS, 30000),
     supplierDeadlineMs: parseInteger(process.env.AMADEUS_DEADLINE_MS, 30000),
@@ -302,8 +302,8 @@ export const loadConfig = async (): Promise<Config> => {
     stripeSecretKey: await secretManager.getSecret('STRIPE_SECRET_KEY', ''),
     stripeWebhookSecret: await secretManager.getSecret('STRIPE_WEBHOOK_SECRET', ''),
 
-    clientId: await secretManager.getSecret('AMADEUS_CLIENT_ID', ''),
-    clientSecret: await secretManager.getSecret('AMADEUS_CLIENT_SECRET', ''),
+    clientId: (await secretManager.getSecret('AMADEUS_CLIENT_ID', '')).trim() || undefined,
+    clientSecret: (await secretManager.getSecret('AMADEUS_CLIENT_SECRET', '')).trim() || undefined,
     baseUrl: (await secretManager.getSecret('AMADEUS_BASE_URL', '')) || undefined,
     timeout: parseInteger(await secretManager.getSecret('AMADEUS_TIMEOUT_MS', '30000'), 30000),
     supplierDeadlineMs: parseInteger(await secretManager.getSecret('AMADEUS_DEADLINE_MS', '30000'), 30000),

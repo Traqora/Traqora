@@ -58,6 +58,9 @@ Built a comprehensive flight search interface for the Traqora Next.js applicatio
 - **Error Handling**: Custom ApiError class with status codes
 - **Parameter Validation**: Type-safe search parameters
 - **Response Typing**: Strongly typed API responses
+- **Time display**: `departure_time` and `arrival_time` are UTC instants; search
+  results also include airport-local display strings and IANA time-zone IDs
+  resolved from the validated airport registry.
 
 ### 7. UI Components
 - **Form Components**: React Hook Form integration with validation
