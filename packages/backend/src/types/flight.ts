@@ -31,6 +31,8 @@ export interface Flight {
   to: string;
   date: string;
   departure_time: string;
+  /** Arrival instant in UTC when supplied by the provider. */
+  arrival_time?: string;
   airline: string;
   stops: number;
   duration: number;
@@ -61,6 +63,12 @@ export interface ProviderNeutralFlightOffer extends Flight {
 }
 
 export interface EnrichedFlight extends Flight {
+  /** Local display time resolved from the origin airport's validated time zone. */
+  departure_local_time: string;
+  departure_time_zone: string;
+  /** Local display time resolved from the destination airport's validated time zone. */
+  arrival_local_time?: string;
+  arrival_time_zone?: string;
   /** Currency the displayed `price`/`pricing` values are denominated in. */
   currency?: string;
   pricing: {

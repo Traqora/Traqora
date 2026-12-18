@@ -1,5 +1,12 @@
 # V1 Identity and Accounts
 
+## Traveler profile
+
+The authenticated wallet owner can read and partially update their profile at
+`GET` and `PATCH /api/v1/users/me/profile`. Writable fields are display name,
+bio, avatar URL, and travel preferences. Ownership is derived from the access
+token; callers cannot select another `userId`.
+
 ## Canonical identity
 
 In v1, a traveler account is keyed by its Stellar public wallet address. The

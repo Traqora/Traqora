@@ -81,6 +81,13 @@ export interface AmadeusConfigSource {
 
 export const AMADEUS_PROVIDER = 'amadeus';
 
+export type AmadeusHealthStatus = {
+  status: 'not_configured' | 'healthy' | 'authentication_failed' | 'unreachable' | 'unavailable';
+  configured: boolean;
+  reachable: boolean;
+  authenticated: boolean;
+};
+
 /** Largest `max` the flight-offers API accepts. */
 const MAX_OFFERS = 250;
 
@@ -210,10 +217,13 @@ export function mapAmadeusOfferToFlight(offer: AmadeusFlightData): Flight | null
   }
 
   const departureLocal = firstSegment.departure.at;
+  const arrivalLocal = lastSegment.arrival.at;
   const origin = findAirport(firstSegment.departure.iataCode);
+  const destination = findAirport(lastSegment.arrival.iataCode);
   const departure = origin && airportLocalToInstant(departureLocal, origin);
+  const arrival = destination && airportLocalToInstant(arrivalLocal, destination);
   const price = pricePerTraveler(offer);
-  if (!departure || !(price > 0)) {
+  if (!departure || !arrival || !(price > 0)) {
     return null;
   }
 
@@ -250,13 +260,14 @@ export function mapAmadeusOfferToFlight(offer: AmadeusFlightData): Flight | null
     to: lastSegment.arrival.iataCode,
     date: departureLocal.slice(0, 10),
     departure_time: departure.toISOString(),
+    arrival_time: arrival.toISOString(),
     airline: segments[0].marketingCarrier,
     stops: segments.length - 1,
     duration:
       parseIsoDurationMinutes(itinerary.duration) ||
       Math.max(
         0,
-        Math.round((Date.parse(lastSegment.arrival.at) - Date.parse(departureLocal)) / 60000),
+        Math.round((arrival.getTime() - departure.getTime()) / 60000),
       ),
     price,
     rating: 0,
@@ -303,6 +314,26 @@ export class AmadeusFlightDataProvider implements OffchainFlightDataProvider {
 
   isConfigured(): boolean {
     return Boolean(this.cfg.clientId && this.cfg.clientSecret);
+  }
+
+  async healthCheck(signal?: AbortSignal): Promise<AmadeusHealthStatus> {
+    if (!this.isConfigured()) {
+      return { status: 'not_configured', configured: false, reachable: false, authenticated: false };
+    }
+
+    try {
+      await this.getClient().authenticate({ signal });
+      return { status: 'healthy', configured: true, reachable: true, authenticated: true };
+    } catch (error) {
+      const supplierStatus = (error as { context?: { supplierStatus?: number } })?.context?.supplierStatus;
+      if (supplierStatus === 401 || supplierStatus === 403) {
+        return { status: 'authentication_failed', configured: true, reachable: true, authenticated: false };
+      }
+      if (supplierStatus !== undefined) {
+        return { status: 'unavailable', configured: true, reachable: true, authenticated: false };
+      }
+      return { status: 'unreachable', configured: true, reachable: false, authenticated: false };
+    }
   }
 
   private getClient(): AmadeusAnalyticsClient {

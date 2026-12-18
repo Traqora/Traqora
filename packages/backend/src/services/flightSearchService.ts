@@ -33,6 +33,7 @@ import {
 } from './flightInventoryConsistency';
 import { measureAsync, recordFlightInventoryInconsistency } from './metrics';
 import { buildFlightSearchCacheKey, getFlightSearchCache, getOrSetFlightSearchCache } from './cache';
+import { formatAirportLocalTime } from '../utils/airportTimezones';
 
 interface CursorPayload {
   /** Legacy offset pagination (pre-keyset cursors). */
@@ -107,6 +108,22 @@ const toXlm = (usdPrice: number, xlmUsdRate: number): number => {
 
   return Number((usdPrice / xlmUsdRate).toFixed(2));
 };
+
+export function airportLocalDisplayContext(flight: Flight) {
+  const departure = formatAirportLocalTime(flight.departure_time, flight.from);
+  const arrival = flight.arrival_time
+    ? formatAirportLocalTime(flight.arrival_time, flight.to)
+    : undefined;
+
+  return {
+    departure_local_time: departure.localTime,
+    departure_time_zone: departure.timeZone,
+    ...(arrival && {
+      arrival_local_time: arrival.localTime,
+      arrival_time_zone: arrival.timeZone,
+    }),
+  };
+}
 
 export class FlightSearchService {
   private readonly provider: OffchainFlightDataProvider;
@@ -198,6 +215,7 @@ export class FlightSearchService {
 
       acc.push({
         ...flight,
+        ...airportLocalDisplayContext(flight),
         pricing: {
           usd: flight.price,
           xlm: toXlm(flight.price, this.xlmUsdRate),
