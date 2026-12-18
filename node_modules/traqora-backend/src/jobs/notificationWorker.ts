@@ -5,6 +5,7 @@ import { NotificationLog } from "../db/entities/NotificationLog";
 import { emailService } from "../services/EmailService";
 import { smsService } from "../services/SMSService";
 import { pushNotificationService } from "../services/PushNotificationService";
+import type { PushNotificationType } from "../services/PushNotificationService";
 import { logger } from "../utils/logger";
 import { createJobLogger } from "./jobLogger";
 import { deadLetterQueue } from "./deadLetterQueue";
@@ -138,7 +139,54 @@ export const setupNotificationWorker = () => {
     }
 
     // Push
-
+    const pushPreferenceEnabled =
+      type === "booking"
+        ? userPref.pushBookingEnabled
+        : type === "reminder"
+          ? userPref.pushReminderEnabled
+          : type === "refund" || type === "refund_initiated"
+            ? userPref.pushRefundEnabled
+            : type === "promotional"
+              ? userPref.pushPromoEnabled
+              : true;
+    if (
+      targetChannels.includes("push") &&
+      userPref.pushEnabled &&
+      userPref.pushOptedIn &&
+      pushPreferenceEnabled
+    ) {
+      if (await isDuplicateDelivery(logRepo, userId, type, "push", idempotencyKey)) {
+        logger.info("notification-worker: skipping duplicate push delivery", { userId, type, idempotencyKey });
+        results.push({ channel: "push", status: "skipped_duplicate" });
+      } else {
+        try {
+          const pushType =
+            type === "promotional"
+              ? "marketing"
+              : type === "flight_status_shared"
+                ? "flight_status"
+                : type;
+          const delivery = await pushNotificationService.sendTypedPush(
+            userId,
+            pushType as PushNotificationType,
+            data,
+          );
+          if (delivery.failed > 0) {
+            throw new Error(`Push delivery failed for ${delivery.failed} device(s)`);
+          }
+          const entry = logRepo.create({
+            userId,
+            channel: "push",
+            type,
+            payload: job.data,
+            status: "sent",
+            attempts: job.attemptsMade + 1,
+            idempotencyKey,
+          });
+          await logRepo.save(entry);
+          results.push({ channel: "push", status: "success" });
+        } catch (error: any) {
+          const entry = logRepo.create({
             userId,
             channel: "push",
             type,
@@ -146,12 +194,10 @@ export const setupNotificationWorker = () => {
             status: "failed",
             errorMessage: error.message,
             attempts: job.attemptsMade + 1,
-
-          results.push({
-            channel: "push",
-            status: "error",
-            error: error.message,
+            idempotencyKey,
           });
+          await logRepo.save(entry);
+          results.push({ channel: "push", status: "error", error: error.message });
         }
       }
     }
