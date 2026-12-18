@@ -1,10 +1,10 @@
-#1203 Define v1 release notes and known limitations
+#1201 Document supplier onboarding and sandbox setup
 Repo Avatar
 Traqora/Traqora
 V1 area: Launch and documentation
 
 Goal
-Publish supported behavior, deferred capabilities, operational constraints, and customer-facing limitations.
+Provide credentials setup, test data guidance, provider limits, and production readiness requirements.
 
 Acceptance criteria
  The stated v1 outcome is implemented without expanding the documented v1 scope.
