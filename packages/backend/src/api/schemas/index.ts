@@ -2,18 +2,30 @@
 import { z } from 'zod';
 
 // Authentication schemas
+const walletAddressSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^G[A-Z2-7]{55}$/, 'Must be a valid Stellar public key');
+
 export const challengeSchema = z.object({
-  walletAddress: z.string().min(56).max(56).startsWith('G'),
+  walletAddress: walletAddressSchema,
 });
 
 export const verifySchema = z.object({
-  walletAddress: z.string().min(56).max(56).startsWith('G'),
-  signature: z.string().min(1),
+  walletAddress: walletAddressSchema,
+  signature: z.string().trim().min(1, 'Signature is required'),
   walletType: z.enum(['freighter', 'albedo', 'rabet']),
 });
 
 export const refreshSchema = z.object({
-  refreshToken: z.string().min(1),
+  refreshToken: z.string().trim().min(1, 'Refresh token is required'),
+});
+
+export const verifyTwoFactorSchema = z.object({
+  walletAddress: walletAddressSchema,
+  token: z.string().trim().min(1, 'Token is required'),
+  isBackupCode: z.boolean().optional(),
 });
 
 export const V1_BOOKING_CONTRACT_VERSION = 'v1' as const;

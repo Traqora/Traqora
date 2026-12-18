@@ -6,6 +6,7 @@ import { requireAuth } from '../../middleware/authMiddleware';
 import { AppDataSource } from '../../db/dataSource';
 import { User } from '../../db/entities/User';
 import { UnauthorizedError, BadRequestError, NotFoundError } from '../../utils/errors';
+import { validateRequest } from '../../middleware/validationMiddleware';
 
 // @ts-ignore
 import type { Router as ExpressRouter } from 'express';
@@ -15,7 +16,7 @@ export const authRoutes = Router();
 const getAuthService = () => new AuthService(AppDataSource);
 const getTwoFactorService = () => new TwoFactorService(AppDataSource.getRepository(User));
 
-authRoutes.post('/challenge', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/challenge', validateRequest('/api/v1/auth/challenge'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress } = req.body;
         const authService = getAuthService();
@@ -26,7 +27,7 @@ authRoutes.post('/challenge', async (req: Request, res: Response, next: NextFunc
     }
 });
 
-authRoutes.post('/verify', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/verify', validateRequest('/api/v1/auth/verify'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress, signature, walletType } = req.body;
         const authService = getAuthService();
@@ -54,7 +55,7 @@ authRoutes.post('/verify', async (req: Request, res: Response, next: NextFunctio
 });
 
 // Complete login with 2FA token
-authRoutes.post('/verify-2fa', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/verify-2fa', validateRequest('/api/v1/auth/verify-2fa'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress, token, isBackupCode } = req.body;
         const authService = getAuthService();
@@ -82,7 +83,7 @@ authRoutes.post('/verify-2fa', async (req: Request, res: Response, next: NextFun
     }
 });
 
-authRoutes.post('/refresh', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/refresh', validateRequest('/api/v1/auth/refresh'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { refreshToken } = req.body;
         const authService = getAuthService();

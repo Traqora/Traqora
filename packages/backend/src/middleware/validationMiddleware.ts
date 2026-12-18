@@ -2,7 +2,7 @@
 import { Request, Response, NextFunction } from 'express';
 // @ts-ignore
 import { z } from 'zod';
-import { challengeSchema, verifySchema, refreshSchema, createBookingSchema, createRefundSchema } from '../api/schemas';
+import { challengeSchema, verifySchema, refreshSchema, verifyTwoFactorSchema, createBookingSchema, createRefundSchema } from '../api/schemas';
 import { flightSearchQuerySchema } from '../api/schemas/flightSearch';
 
 // Map paths to their corresponding zod body schemas
@@ -10,6 +10,7 @@ const schemaMap: Record<string, z.ZodTypeAny> = {
   '/api/v1/auth/challenge': challengeSchema,
   '/api/v1/auth/verify': verifySchema,
   '/api/v1/auth/refresh': refreshSchema,
+  '/api/v1/auth/verify-2fa': verifyTwoFactorSchema,
   '/api/v1/bookings': createBookingSchema,
   '/api/v1/refunds/request': createRefundSchema,
 };
@@ -51,8 +52,8 @@ export const validateRequest = (path: string, options: ValidateRequestOptions = 
     }
 
     try {
-      if (bodySchema && req.body && Object.keys(req.body).length > 0) {
-        bodySchema.parse(req.body);
+      if (bodySchema) {
+        req.body = bodySchema.parse(req.body ?? {});
       }
 
       if (req.method === 'GET' && querySchema) {

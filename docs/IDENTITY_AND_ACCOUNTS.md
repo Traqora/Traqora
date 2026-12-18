@@ -7,6 +7,9 @@ In v1, a traveler account is keyed by its Stellar public wallet address. The
 records which wallet adapter authenticated it. Authentication proves control of
 that address by signing a one-time challenge. The address identifies the
 account, but it is not itself proof of a real-world name or email address.
+Wallet-address fields are trimmed and canonicalized to uppercase before
+processing; malformed required auth fields return structured field-level
+validation errors.
 
 Each wallet address is a separate account in v1. Email matching does not merge
 accounts, transfer bookings, or recover an account. Linking multiple wallets,

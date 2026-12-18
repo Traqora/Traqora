@@ -112,6 +112,10 @@ npm run db:seed              # optional seed data
 npm run dev                  # ts-node-dev on :3001
 ```
 
+On a fresh PostgreSQL database, `npm run migration:run` creates the v1 schema
+and records applied migrations in the `migrations` table. Run it before seeding
+or starting the backend when preparing the schema explicitly.
+
 Useful database scripts:
 
 ```bash
