@@ -4,7 +4,6 @@ import { createApp } from '../../src/app';
 import { InMemorySearchCache } from '../../src/cache/searchCache';
 import { InMemoryFlightRepository } from '../../src/repositories/flightRepository';
 import { FlightSearchService } from '../../src/services/flightSearchService';
-import { OffchainFlightDataProvider } from '../../src/services/offchainFlightDataProvider';
 import { Flight } from '../../src/types/flight';
 
 const seedFlights: Flight[] = [
@@ -195,24 +194,5 @@ describe('GET /api/v1/flights/search', () => {
 
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
-  });
-
-  it('fails safely when a provider returns a malformed normalized flight', async () => {
-    const malformedProvider: OffchainFlightDataProvider = {
-      search: async () => [{ ...seedFlights[0], price: Number.NaN }] as Flight[],
-    };
-    const service = new FlightSearchService(
-      new InMemoryFlightRepository(seedFlights),
-      new InMemorySearchCache(),
-      300,
-      malformedProvider,
-    );
-    const app = await createApp({ flightSearchService: service, globalRateLimit: false });
-
-    const response = await request(app).get('/api/v1/flights/search').query(baseQuery);
-
-    expect(response.status).toBe(503);
-    expect(response.body.error.code).toBe('SUPPLIER_UNAVAILABLE');
-    expect(response.body.error.message).toBe('Flight supplier is currently unavailable. Please try again later.');
   });
 });

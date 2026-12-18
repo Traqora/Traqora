@@ -25,7 +25,6 @@ import type { Flight, ProviderNeutralFlightOffer } from '../types/flight';
 import { ConflictError, NotFoundError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { assertCheckoutActionable } from './checkoutOfferExpiry';
-import { normalizedFlightSchema } from './normalizedFlightSchema';
 
 /** Well beyond the default five-minute search cache, so cached refs stay usable. */
 export const SUPPLIER_OFFER_TTL_MS = 30 * 60 * 1000;
@@ -41,6 +40,24 @@ const supplierOfferSchema = z.object({
   id: z.string().trim().min(1).max(256),
   price: z.object({ currency: z.string().regex(/^[A-Za-z]{3}$/) }),
 });
+const normalizedFlightSchema = z.object({
+  id: z.string().trim().min(1).max(256),
+  from: z.string().regex(/^[A-Z]{3}$/),
+  to: z.string().regex(/^[A-Z]{3}$/),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }),
+  departure_time: z.string().refine((value) => Number.isFinite(Date.parse(value))),
+  airline: z.string().trim().min(1).max(8),
+  stops: z.number().int().nonnegative(),
+  duration: z.number().int().positive(),
+  price: z.number().finite().nonnegative(),
+  rating: z.number().finite(),
+  available_seats: z.number().int().nonnegative(),
+  class: z.enum(['economy', 'premium_economy', 'business', 'first']),
+});
+
 const isBookableOffer = (provider: string, entry: OfferToSave): boolean =>
   providerNameSchema.safeParse(provider).success &&
   supplierOfferSchema.safeParse(entry.offer).success &&

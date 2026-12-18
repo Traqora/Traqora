@@ -19,10 +19,6 @@ export interface FlightSearchParams {
 
 export type SearchFlightsRequest = FlightSearchParams
 
-export interface RoundTripSearchParams extends Omit<FlightSearchParams, "cursor"> {
-  returnDate: string
-}
-
 export type CabinClass = "economy" | "premium_economy" | "business" | "first"
 
 export interface MultiCitySegmentInput {
@@ -213,11 +209,6 @@ export interface FlightSearchResponse {
     succeeded: number
     failed: number
   }
-}
-
-export interface RoundTripSearchResponse {
-  outbound: FlightSearchResponse
-  inbound: FlightSearchResponse
 }
 
 export interface SearchMemoryQuery {
@@ -688,23 +679,6 @@ export async function searchFlights(params: FlightSearchParams): Promise<FlightS
   }
 }
 
-export async function searchRoundTripFlights(
-  params: RoundTripSearchParams,
-): Promise<RoundTripSearchResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/flights/search/round-trip`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  })
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}))
-    throw new ApiError(errorData.error?.message || `HTTP ${response.status}`, response.status)
-  }
-
-  return response.json()
-}
-
 export async function getPerformanceSnapshot(): Promise<PerformanceSnapshot> {
   const response = await fetch(`${API_BASE_URL}/health/performance`, { cache: 'no-store' })
   if (!response.ok) {
@@ -918,14 +892,6 @@ export const apiClient = {
     try {
       const response = await searchFlights(params)
       return { success: true, data: response.data }
-    } catch (error: any) {
-      return { success: false, error: { message: error.message } }
-    }
-  },
-
-  searchRoundTripFlights: async (params: RoundTripSearchParams): Promise<ApiResult<RoundTripSearchResponse>> => {
-    try {
-      return { success: true, data: await searchRoundTripFlights(params) }
     } catch (error: any) {
       return { success: false, error: { message: error.message } }
     }

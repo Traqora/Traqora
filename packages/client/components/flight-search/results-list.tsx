@@ -194,8 +194,8 @@ export function ResultsList({
   return (
     <div className="space-y-4">
       {/* Results Header */}
-      <div className="flex min-w-0 flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex min-w-0 flex-wrap items-center gap-2" aria-live="polite">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-2" aria-live="polite">
           <Plane className="h-5 w-5 text-primary" aria-hidden="true" />
           <span className="font-medium">
             {totalResults !== undefined ? (
@@ -210,7 +210,7 @@ export function ResultsList({
             )}
           </span>
           {searchQuery && (
-            <Badge variant="secondary" className="ml-2 max-w-full break-words" aria-label={`Search query: ${searchQuery}`}>
+            <Badge variant="secondary" className="ml-2" aria-label={`Search query: ${searchQuery}`}>
               {searchQuery}
             </Badge>
           )}
@@ -222,7 +222,7 @@ export function ResultsList({
             <Button
               variant="outline"
               onClick={() => setShowSortOptions(!showSortOptions)}
-              className="w-full justify-between sm:w-auto sm:min-w-32"
+              className="min-w-32"
               aria-haspopup="listbox"
               aria-expanded={showSortOptions}
               aria-label={`Sort results. Current sort: ${getSortLabel()}`}
