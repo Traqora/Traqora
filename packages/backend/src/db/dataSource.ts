@@ -13,6 +13,8 @@ import { AdminAuditLog } from "./entities/AdminAuditLog";
 import { Refund } from "./entities/Refund";
 import { User } from "./entities/User";
 import { SupplierOffer } from "./entities/SupplierOffer";
+import { AccountDeletionRequest } from "./entities/AccountDeletionRequest";
+import { SecurityAuditLog } from "./entities/SecurityAuditLog";
 
 const isTest = process.env.NODE_ENV === "test";
 const isTypeOrmCli = process.argv.some((arg) => /(?:^|[\\/])typeorm[\\/]cli(?:\.js)?$/.test(arg));
@@ -36,6 +38,8 @@ export const AppDataSource = new DataSource(
         Refund,
         User,
         SupplierOffer,
+        AccountDeletionRequest,
+        SecurityAuditLog,
       ],
       logging: false,
     }
@@ -56,6 +60,8 @@ export const AppDataSource = new DataSource(
         Refund,
         User,
         SupplierOffer,
+        AccountDeletionRequest,
+        SecurityAuditLog,
       ],
       migrations: [__dirname + "/migrations/*.{js,ts}"],
       ssl:

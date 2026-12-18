@@ -136,6 +136,13 @@ npm run dev                  # Next.js on :3000
 The client expects the backend on `http://localhost:3001`
 (override with `NEXT_PUBLIC_API_URL`).
 
+## Root workspace checks
+
+From the repository root, `npm run build` and `npm test` run the corresponding
+commands in every workspace and fail if any workspace command fails. Use
+`npm run check:v1` to run the full workspace build followed by the full test
+suite.
+
 ## 5. Smart contracts
 
 Contracts are Rust/Soroban in `contracts/`. The root `Makefile` wraps the

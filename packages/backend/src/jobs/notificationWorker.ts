@@ -58,6 +58,7 @@ export const setupNotificationWorker = () => {
     if (
       targetChannels.includes("email") &&
       userPref.emailEnabled &&
+      userPref.emailVerified &&
       userPref.email
     ) {
       if (await isDuplicateDelivery(logRepo, userId, type, "email", idempotencyKey)) {

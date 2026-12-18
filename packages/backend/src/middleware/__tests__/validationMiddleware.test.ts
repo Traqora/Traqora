@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   getQuerySchemaForPath,
+  getSchemaForPath,
   validateQuery,
   validateRequest,
 } from '../validationMiddleware';
@@ -59,6 +60,26 @@ describe('Shared API query parameter validation (#1381)', () => {
 
   it('registers /api/v1/flights/search query schema', () => {
     expect(getQuerySchemaForPath('/api/v1/flights/search')).toBeDefined();
+  });
+
+  it('rejects empty account recovery bodies with field-level errors', () => {
+    const schema = getSchemaForPath('/api/v1/auth/recover');
+    expect(schema).toBeDefined();
+    const middleware = validateRequest('/api/v1/auth/recover');
+    const req: any = { method: 'POST', body: undefined };
+    const res = makeRes();
+    const next = jest.fn();
+
+    middleware(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error.details).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: ['walletAddress'] }),
+        expect.objectContaining({ path: ['recoveryCode'] }),
+      ]),
+    );
   });
 });
 
