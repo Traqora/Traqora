@@ -37,3 +37,11 @@ at rest.
 - Changing a contact email does not change account identity or wallet access.
 - Support workflows must verify wallet ownership before changing account-bound
   data; email possession alone is not sufficient.
+- A contact email remains unverified until its time-limited code is confirmed;
+  unverified addresses are not used for account notification delivery. Code
+  delivery requires `EMAIL_PROVIDER=sendgrid` with `SENDGRID_API_KEY`, or
+  `EMAIL_PROVIDER=smtp` with authenticated SMTP settings.
+- Account deletion requests can be canceled during the 30-day verification
+  window. Execution removes account-only profile, preference, search, biometric,
+  and document data while retaining booking, passenger, consent, and audit
+  records required for legal obligations.

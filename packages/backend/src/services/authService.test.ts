@@ -3,6 +3,8 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { WalletAuthFactory } from './WalletSignatureAdapter';
 import { requireAuth } from '../middleware/authMiddleware';
+import { Account, Keypair, Memo, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
+import crypto from 'crypto';
 
 describe('AuthService JWT Rotation Without Logout', () => {
     let authService: any;
@@ -64,10 +66,10 @@ describe('AuthService JWT Rotation Without Logout', () => {
         const walletAddress = 'G' + 'A'.repeat(55);
         const adapter = { verify: jest.fn().mockResolvedValue(true) };
         jest.spyOn(WalletAuthFactory, 'getAdapter').mockReturnValue(adapter as any);
-        mockRedis.get.mockResolvedValueOnce('challenge-nonce');
         mockUserRepository.findOne.mockResolvedValueOnce(null);
 
         const challenge = await authService.generateChallenge(walletAddress);
+        mockRedis.get.mockResolvedValueOnce(challenge.message);
         const result = await authService.verifySignature(walletAddress, 'signed-message', 'freighter');
         const accessPayload = jwt.verify(result.accessToken, config.jwtSecret) as jwt.JwtPayload;
 
@@ -75,7 +77,7 @@ describe('AuthService JWT Rotation Without Logout', () => {
         expect(adapter.verify).toHaveBeenCalledWith(
             'signed-message',
             walletAddress,
-            'Sign this message to authenticate with Traqora: challenge-nonce',
+            challenge.message,
             expect.any(String),
         );
         expect(mockUserRepository.create).toHaveBeenCalledWith(
@@ -87,7 +89,7 @@ describe('AuthService JWT Rotation Without Logout', () => {
     });
 
     test('rejects expired refresh tokens', async () => {
-        const walletAddress = 'G' + 'A'.repeat(55);
+
         const expiredToken = jwt.sign(
             { walletAddress },
             config.jwtRefreshSecret,
@@ -151,5 +153,48 @@ describe('AuthService JWT Rotation Without Logout', () => {
             'Refresh token reuse detected. Session revoked.',
         );
         expect(mockRedis.del).toHaveBeenCalledWith(`auth:refresh:${walletAddress}`);
+
+    test('binds sign-in to a fresh domain, wallet, network, and expiring nonce', async () => {
+        const keypair = Keypair.random();
+        const walletAddress = keypair.publicKey();
+        const challenge = await authService.generateChallenge(walletAddress);
+
+        expect(challenge.message).toContain(`Domain: ${new URL(config.corsOrigin.split(',')[0].trim()).host}`);
+        expect(challenge.message).toContain(`Wallet: ${walletAddress}`);
+        expect(challenge.message).toContain(`Network: ${config.stellarNetwork}`);
+        expect(challenge.message).toContain(`Nonce: ${challenge.nonce}`);
+        expect(challenge.message).toContain('Expiration Time:');
+        expect(mockRedis.set).toHaveBeenCalledWith(
+            `auth:nonce:${walletAddress}`,
+            challenge.message,
+            'EX',
+            config.nonceExpirySeconds,
+        );
+
+        const passphrase = config.stellarNetwork === 'mainnet' ? Networks.PUBLIC : Networks.TESTNET;
+        const transaction = new TransactionBuilder(new Account(walletAddress, '1'), {
+            fee: '100',
+            networkPassphrase: passphrase,
+        })
+            .addMemo(Memo.hash(crypto.createHash('sha256').update(challenge.message).digest('hex')))
+            .setTimeout(30)
+            .build();
+        transaction.sign(keypair);
+        mockRedis.get.mockResolvedValueOnce(challenge.message);
+
+        const result = await authService.verifySignature(walletAddress, transaction.toXDR(), 'freighter');
+
+        expect(result).toHaveProperty('accessToken');
+        expect(mockRedis.del).toHaveBeenCalledWith(`auth:nonce:${walletAddress}`);
+    });
+
+    test('rejects a wallet challenge whose Redis nonce has expired', async () => {
+        const walletAddress = Keypair.random().publicKey();
+        mockRedis.get.mockResolvedValueOnce(null);
+
+        await expect(
+            authService.verifySignature(walletAddress, 'arbitrary-signature', 'freighter'),
+        ).rejects.toThrow('Nonce missing or expired');
+        expect(mockUserRepository.save).not.toHaveBeenCalled();
     });
 });

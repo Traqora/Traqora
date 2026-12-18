@@ -123,18 +123,21 @@ async function signChallenge(message: string): Promise<string> {
       }
     }
 
-    // For Freighter and Rabet, or as fallback, create a transaction with the message as memo
-    // This is a simplified approach - in production, you'd want to create a proper challenge transaction
     const { TransactionBuilder, Networks, Memo, Keypair } = await import('@stellar/stellar-sdk')
 
     const keypair = Keypair.fromPublicKey(address)
     const account = await StellarWalletsKit.getAccount(address)
 
+    const challengeDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(message))
+    const challengeHash = Array.from(new Uint8Array(challengeDigest), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('')
+
     const transaction = new TransactionBuilder(account, {
       fee: '100',
       networkPassphrase,
     })
-      .addMemo(Memo.text(message))
+      .addMemo(Memo.hash(challengeHash))
       .setTimeout(30)
       .build()
 
