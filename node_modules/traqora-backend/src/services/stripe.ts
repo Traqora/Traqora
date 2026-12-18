@@ -13,6 +13,9 @@ export const stripe = new Stripe(apiKey, {
 
 export const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
 
+/** Lazy accessor kept for callers that resolve the client per-operation. */
+export const getStripe = (): Stripe => stripe;
+
 const stripeCircuitBreaker = new CircuitBreaker('stripe-api', {
   failureThreshold: 5,
   recoveryTimeoutMs: 30_000,
