@@ -1,10 +1,10 @@
-#1202 Add production smoke tests for the v1 path
+#1200 Document supported networks and payment assets
 Repo Avatar
 Traqora/Traqora
 V1 area: Launch and documentation
 
 Goal
-Verify service health, search connectivity, wallet network configuration, and booking read paths without creating live bookings.
+Publish the exact network and asset support matrix and explain unsupported configurations.
 
 Acceptance criteria
  The stated v1 outcome is implemented without expanding the documented v1 scope.
