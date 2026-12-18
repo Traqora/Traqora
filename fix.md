@@ -1,10 +1,10 @@
-#1201 Document supplier onboarding and sandbox setup
+#1202 Add production smoke tests for the v1 path
 Repo Avatar
 Traqora/Traqora
 V1 area: Launch and documentation
 
 Goal
-Provide credentials setup, test data guidance, provider limits, and production readiness requirements.
+Verify service health, search connectivity, wallet network configuration, and booking read paths without creating live bookings.
 
 Acceptance criteria
  The stated v1 outcome is implemented without expanding the documented v1 scope.
