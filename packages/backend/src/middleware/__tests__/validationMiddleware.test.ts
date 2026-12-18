@@ -61,3 +61,56 @@ describe('Shared API query parameter validation (#1381)', () => {
     expect(getQuerySchemaForPath('/api/v1/flights/search')).toBeDefined();
   });
 });
+
+describe('Traveler auth request validation', () => {
+  it('normalizes a Stellar address for the challenge endpoint', () => {
+    const middleware = validateRequest('/api/v1/auth/challenge');
+    const req: any = {
+      method: 'POST',
+      body: { walletAddress: ` ${'g' + 'a'.repeat(55)} ` },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    middleware(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.body.walletAddress).toBe('G' + 'A'.repeat(55));
+  });
+
+  it('returns field-level errors for missing sign-in fields', () => {
+    const middleware = validateRequest('/api/v1/auth/verify');
+    const req: any = {
+      method: 'POST',
+      body: { walletAddress: 'G' + 'A'.repeat(55) },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    middleware(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error.details).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: ['signature'] }),
+        expect.objectContaining({ path: ['walletType'] }),
+      ]),
+    );
+  });
+
+  it('rejects a missing refresh token with a field-level validation error', () => {
+    const middleware = validateRequest('/api/v1/auth/refresh');
+    const req: any = { method: 'POST', body: { refreshToken: '  ' } };
+    const res = makeRes();
+    const next = jest.fn();
+
+    middleware(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error.details).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: ['refreshToken'] })]),
+    );
+  });
+});

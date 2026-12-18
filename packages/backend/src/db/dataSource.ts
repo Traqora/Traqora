@@ -15,6 +15,7 @@ import { User } from "./entities/User";
 import { SupplierOffer } from "./entities/SupplierOffer";
 
 const isTest = process.env.NODE_ENV === "test";
+const isTypeOrmCli = process.argv.some((arg) => /(?:^|[\\/])typeorm[\\/]cli(?:\.js)?$/.test(arg));
 
 export const AppDataSource = new DataSource(
   isTest
@@ -91,7 +92,7 @@ export const initDataSource = async () => {
 // Exported so one-shot entrypoints (notably the staging seeder) can await the
 // schema instead of racing it (issue #749).
 export const startupMigrations: Promise<void> = (async () => {
-  if (isTest) return;
+  if (isTest || isTypeOrmCli) return;
   try {
     // The connection must exist before `showMigrations` can run. Without this
     // the first call rejects with CannotExecuteNotConnectedError and the
