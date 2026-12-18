@@ -1,3 +1,4 @@
+import { getBookingForRequester } from "../../middleware/bookingAccess";
 import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/authMiddleware";
@@ -28,6 +29,12 @@ import { bookingRateLimit, excludingPaths } from "../../middleware/rate-limit-ti
 import { supplierOfferStore } from "../../services/supplierOfferStore";
 
 const router = Router();
+
+router.param('id', (req, _res, next, bookingId) => {
+  getBookingForRequester(bookingId, req, [])
+    .then(() => next())
+    .catch(next);
+});
 
 // Per-tier booking rate limiting (#550), applied to every route on this
 // router except the Stripe webhook — see excludingPaths's doc comment.

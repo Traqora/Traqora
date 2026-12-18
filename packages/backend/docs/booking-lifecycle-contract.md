@@ -6,6 +6,8 @@ booking create, read, and state-transition API contract, see
 [V1_BOOKING_API_CONTRACT.md](../../../docs/api/V1_BOOKING_API_CONTRACT.md). Both are implemented
 so that repeating a call after success is safe — the underlying transition runs
 at most once and every response carries a machine-readable decision.
+See [CANCELLATION_ELIGIBILITY.md](CANCELLATION_ELIGIBILITY.md) for the traveler
+fare-policy decision matrix.
 
 ## 0. Idempotent booking create and confirmation (#640)
 
