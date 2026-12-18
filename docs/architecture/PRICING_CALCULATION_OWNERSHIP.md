@@ -2,6 +2,9 @@
 
 Authoritative specification of which service owns each price component across Traqora's search, checkout, booking, and wallet-signing surfaces, and how pricing discrepancies are investigated and resolved.
 
+Booking lifecycle and non-price field ownership are documented separately in
+[V1 Booking Data Sources of Truth](./BOOKING_DATA_SOURCE_OF_TRUTH.md).
+
 ---
 
 ## 1. Price Component Ownership Matrix

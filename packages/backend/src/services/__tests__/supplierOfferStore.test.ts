@@ -68,6 +68,7 @@ describe("SupplierOfferStore (#1050)", () => {
     expect(saved.offerExpiresAt).toBe(
       new Date(now.getTime() + SUPPLIER_OFFER_TTL_MS).toISOString(),
     );
+    expect(saved.providerOfferId).toBe('1');
     expect(await store.requireActive("ref-1")).toMatchObject({
       provider: "amadeus",
       providerOfferId: "1",
@@ -85,12 +86,41 @@ describe("SupplierOfferStore (#1050)", () => {
     expect(first.offerRef).not.toBe(second.offerRef);
   });
 
+  it('canonicalizes provider, supplier id, and currency values', async () => {
+    const [saved] = await store.saveAll(' Amadeus ', [{
+      flight,
+      offer: { ...rawOffer, id: ' 1 ', price: { currency: 'usd' } },
+    }]);
+
+    expect(saved.providerOfferId).toBe('1');
+    await expect(store.requireActive(saved.offerRef!)).resolves.toMatchObject({
+      provider: 'amadeus',
+      providerOfferId: '1',
+      currency: 'USD',
+    });
+  });
+
   it("gives no reference to an offer without a supplier id", async () => {
     const result = await store.saveAll("amadeus", [
       { flight, offer: { ...rawOffer, id: "" } },
       { flight, offer: rawOffer },
     ]);
     expect(result.map((f) => f.offerRef)).toEqual([undefined, "ref-1"]);
+  });
+
+  it('does not issue booking references for invalid normalized offers', async () => {
+    const invalidOffers = [
+      { flight, offer: { ...rawOffer, id: '   ' } },
+      { flight, offer: { ...rawOffer, price: { currency: 'US' } } },
+      { flight: { ...flight, price: Number.NaN }, offer: rawOffer },
+      { flight: { ...flight, date: '2026-02-30' }, offer: rawOffer },
+    ] as any;
+
+    const result = await store.saveAll('amadeus', invalidOffers);
+
+    expect(result).toHaveLength(invalidOffers.length);
+    expect(result.every((item) => item.offerRef === undefined)).toBe(true);
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("still returns flights when persistence fails", async () => {

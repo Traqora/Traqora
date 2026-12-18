@@ -17,10 +17,11 @@
  */
 
 import { Repository } from 'typeorm';
+import { z } from 'zod';
 import { AppDataSource } from '../db/dataSource';
 import type { Flight as FlightEntity } from '../db/entities/Flight';
 import { SupplierOffer } from '../db/entities/SupplierOffer';
-import type { Flight } from '../types/flight';
+import type { Flight, ProviderNeutralFlightOffer } from '../types/flight';
 import { ConflictError, NotFoundError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { assertCheckoutActionable } from './checkoutOfferExpiry';
@@ -33,6 +34,34 @@ export interface OfferToSave {
   /** Unmodified supplier payload. */
   offer: { id?: string; price: { currency: string } };
 }
+
+const providerNameSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/i);
+const supplierOfferSchema = z.object({
+  id: z.string().trim().min(1).max(256),
+  price: z.object({ currency: z.string().regex(/^[A-Za-z]{3}$/) }),
+});
+const normalizedFlightSchema = z.object({
+  id: z.string().trim().min(1).max(256),
+  from: z.string().regex(/^[A-Z]{3}$/),
+  to: z.string().regex(/^[A-Z]{3}$/),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }),
+  departure_time: z.string().refine((value) => Number.isFinite(Date.parse(value))),
+  airline: z.string().trim().min(1).max(8),
+  stops: z.number().int().nonnegative(),
+  duration: z.number().int().positive(),
+  price: z.number().finite().nonnegative(),
+  rating: z.number().finite(),
+  available_seats: z.number().int().nonnegative(),
+  class: z.enum(['economy', 'premium_economy', 'business', 'first']),
+});
+
+const isBookableOffer = (provider: string, entry: OfferToSave): boolean =>
+  providerNameSchema.safeParse(provider).success &&
+  supplierOfferSchema.safeParse(entry.offer).success &&
+  normalizedFlightSchema.safeParse(entry.flight).success;
 
 /** "AA100", "AA 0100" and "100" all denote flight 100 of carrier AA. */
 function bareFlightNumber(flightNumber: string, airlineCode: string): string {
@@ -50,36 +79,44 @@ export class SupplierOfferStore {
 
   /** Persist offers and return their flights, in order, with `offerRef` set. */
   async saveAll(provider: string, offers: OfferToSave[]): Promise<Flight[]> {
-    // An offer without a supplier id cannot be repriced, so it gets no reference.
-    const bookable = offers.filter(({ offer }) => offer.id);
+    // Invalid or unidentifiable offers remain visible but cannot be booked.
+    const bookable = offers.filter((entry) => isBookableOffer(provider, entry));
     if (bookable.length === 0) return offers.map(({ flight }) => flight);
 
     const expiresAt = new Date(this.now().getTime() + SUPPLIER_OFFER_TTL_MS);
     try {
       const repository = this.repository();
       const saved = await repository.save(
-        bookable.map(({ flight, offer }) =>
-          repository.create({
-            provider,
-            providerOfferId: offer.id,
+        bookable.map(({ flight, offer }) => {
+          const parsedOffer = supplierOfferSchema.parse(offer);
+          return repository.create({
+            provider: provider.trim().toLowerCase(),
+            providerOfferId: parsedOffer.id.trim(),
             origin: flight.from,
             destination: flight.to,
             departureTime: new Date(flight.departure_time),
             airlineCode: flight.airline,
             flightNumber: flight.segments?.[0]?.flightNumber ?? '',
             priceCents: Math.round(flight.price * 100),
-            currency: offer.price.currency,
+            currency: parsedOffer.price.currency.toUpperCase(),
             rawOffer: offer as unknown as Record<string, unknown>,
             expiresAt,
-          }),
-        ),
+          });
+        }),
       );
-      const refs = new Map(bookable.map(({ offer }, index) => [offer, saved[index].id]));
-      return offers.map(({ flight, offer }) => {
-        const offerRef = refs.get(offer);
-        return offerRef
-          ? { ...flight, offerRef, offerExpiresAt: expiresAt.toISOString() }
-          : flight;
+      const refs = new Map(bookable.map((entry, index) => [entry, saved[index].id]));
+      return offers.map((entry) => {
+        const offerRef = refs.get(entry);
+        const parsedOffer = supplierOfferSchema.safeParse(entry.offer);
+        if (!offerRef || !parsedOffer.success) return entry.flight;
+
+        const normalized: ProviderNeutralFlightOffer = {
+          ...entry.flight,
+          providerOfferId: parsedOffer.data.id.trim(),
+          offerRef,
+          offerExpiresAt: expiresAt.toISOString(),
+        };
+        return normalized;
       });
     } catch (error) {
       logger.error('Supplier offers could not be persisted; results are not bookable', {

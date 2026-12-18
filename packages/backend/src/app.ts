@@ -161,6 +161,7 @@ export const createApp = async (options: AppOptions = {}) => {
     cors({
       origin: config.corsOrigin,
       credentials: true,
+      exposedHeaders: ['X-Correlation-ID'],
     })
   );
 

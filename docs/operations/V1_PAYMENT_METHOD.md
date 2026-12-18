@@ -102,3 +102,49 @@ Before enabling a payment configuration:
 See the [V1 operator deployment runbook](./V1_DEPLOYMENT_RUNBOOK.md) for
 deployment gates and the [V1 launch readiness record](../LAUNCH_READINESS.md)
 for the release decision.
+
+## V1 payment and refund policy (draft, issue #1014)
+
+This section records a conservative draft policy, not production enablement.
+The launch remains blocked until the Product, Security, and Platform Owners
+approve a specific deployment configuration and verify it end to end.
+
+### Accepted payment assets
+
+There is no universally verified production booking asset in the current
+repository evidence. The draft policy is to accept only the single asset
+explicitly configured for a deployment after its network, issuer or contract,
+checkout, escrow or payment intent, and refund destination have all passed the
+operator checklist above. The mainnet USDC row is a candidate, not an accepted
+asset; no ticker or allowlist entry alone authorizes payment. Do not advertise
+or accept an asset until its exact identity and payment rail are recorded and
+approved. No split tender, custom token, or automatic fallback is supported.
+
+### Quote expiry and cancellation window
+
+- A cancellation quote expires 15 minutes after `quotedAt`, or at flight
+  departure if that occurs sooner. The quote is an estimate and does not create
+  a cancellation or refund.
+- The documented contract cancellation window requires the cancellation to be
+  requested earlier than 24 hours before departure. At or inside 24 hours, the
+  contract refund path is unavailable. Any stricter supplier fare rule still
+  applies.
+- Requote after expiry. The server recalculates eligibility and amount when
+  cancellation is confirmed; do not rely on a stale client estimate.
+
+### Refund calculation and timing
+
+The server applies the applicable supplier/fare cancellation rule, subtracts
+the disclosed applicable fees, and returns the net amount in integer minor
+units. Backend refund arithmetic uses integer cents and rounds half up once at
+the end; the client must not recalculate or override the amount. See
+[Refund outcomes](./REFUND_OUTCOMES.md).
+
+The existing refund-processing objective is p95 within 3,600 seconds for the
+application's processing operation. This is not a promise of external
+settlement time. Card refunds return to the original payment intent and may
+take 3-5 business days to appear after processing; on-chain refunds remain
+pending until their existing timelock and transaction confirmation complete.
+Never display a refund as complete until the configured payment rail confirms
+it. Where a provider's actual timing differs, show the recorded status and do
+not promise a fixed completion date.

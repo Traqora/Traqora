@@ -14,6 +14,8 @@ const seed: Flight[] = [
   { id: 'T-3', from: 'JFK', to: 'LAX', date: '2026-05-01', departure_time: '2026-05-01T11:00:00.000Z', airline: 'UA', stops: 1, duration: 340, price: 250, rating: 4.5, available_seats: 5, class: 'economy' },
   { id: 'T-4', from: 'JFK', to: 'LAX', date: '2026-05-01', departure_time: '2026-05-01T12:00:00.000Z', airline: 'AA', stops: 0, duration: 310, price: 220, rating: 4.1, available_seats: 5, class: 'economy' },
   { id: 'T-5', from: 'JFK', to: 'LAX', date: '2026-05-01', departure_time: '2026-05-01T13:00:00.000Z', airline: 'DL', stops: 0, duration: 330, price: 190, rating: 4.3, available_seats: 5, class: 'economy' },
+  { id: 'R-1', from: 'LAX', to: 'JFK', date: '2026-05-08', departure_time: '2026-05-08T09:00:00.000Z', airline: 'AA', stops: 0, duration: 300, price: 210, rating: 4.0, available_seats: 5, class: 'economy' },
+  { id: 'R-2', from: 'LAX', to: 'JFK', date: '2026-05-08', departure_time: '2026-05-08T10:00:00.000Z', airline: 'DL', stops: 0, duration: 320, price: 190, rating: 4.2, available_seats: 5, class: 'economy' },
 ];
 
 const buildApp = () => {
@@ -56,6 +58,56 @@ describe('POST /search/one-way', () => {
   it('rejects invalid bodies', async () => {
     const { app } = buildApp();
     const res = await request(app).post('/flights/search/one-way').send({ from: 'JFK' });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('POST /search/round-trip', () => {
+  const roundTripBody = {
+    ...body,
+    returnDate: '2026-05-08',
+    tripType: 'round_trip',
+    page_size: 1,
+  };
+
+  it('returns separately bounded outbound and inbound pages', async () => {
+    const { app } = buildApp();
+    const res = await request(app).post('/flights/search/round-trip').send(roundTripBody);
+
+    expect(res.status).toBe(200);
+    expect(res.body.outbound.data).toHaveLength(1);
+    expect(res.body.outbound.data[0].from).toBe('JFK');
+    expect(res.body.outbound.data[0].to).toBe('LAX');
+    expect(res.body.outbound.data[0].date).toBe('2026-05-01');
+    expect(res.body.inbound.data).toHaveLength(1);
+    expect(res.body.inbound.data[0].from).toBe('LAX');
+    expect(res.body.inbound.data[0].to).toBe('JFK');
+    expect(res.body.inbound.data[0].date).toBe('2026-05-08');
+    expect(res.body.outbound.pagination.has_more).toBe(true);
+    expect(res.body.inbound.pagination.has_more).toBe(true);
+    expect(res.body.outbound.pagination.next_cursor).not.toBe(
+      res.body.inbound.pagination.next_cursor,
+    );
+  });
+
+  it.each([
+    ['missing return date', { returnDate: undefined }],
+    ['return date on outbound date', { returnDate: '2026-05-01' }],
+    ['return date before outbound date', { returnDate: '2026-04-30' }],
+    ['invalid outbound calendar date', { date: '2026-02-30' }],
+    ['invalid calendar date', { returnDate: '2026-02-30' }],
+    ['same origin and destination', { to: 'JFK' }],
+    ['conflicting route aliases', { origin: 'BOS', destination: 'LAX' }],
+    ['wrong trip type', { tripType: 'one_way' }],
+    ['oversized per-leg page', { page_size: 101 }],
+    ['shared cursor', { cursor: 'not-a-per-leg-cursor' }],
+    ['inverted price band', { price_min: 300, price_max: 100 }],
+  ])('rejects %s before searching', async (_label, overrides) => {
+    const { app } = buildApp();
+    const res = await request(app)
+      .post('/flights/search/round-trip')
+      .send({ ...roundTripBody, ...overrides });
+
     expect(res.status).toBe(400);
   });
 });
