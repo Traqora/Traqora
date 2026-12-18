@@ -100,6 +100,55 @@ describe('getOrSetFlightSearchCache (issue #534)', () => {
     await expect(getOrSetFlightSearchCache(cache, 'key-1', 60, compute)).resolves.toBe('value');
     expect(compute).toHaveBeenCalledTimes(1);
   });
+
+  it('caps cached search results at the earliest supplier offer expiry', async () => {
+    const cache = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue(undefined),
+      invalidate: jest.fn().mockResolvedValue(undefined),
+    };
+    const expiresAt = new Date(Date.now() + 20_000).toISOString();
+    const compute = jest.fn().mockResolvedValue({
+      data: [
+        { offerRef: 'active-1', offerExpiresAt: expiresAt },
+        { offerRef: 'active-2', offerExpiresAt: new Date(Date.now() + 40_000).toISOString() },
+      ],
+    });
+
+    await getOrSetFlightSearchCache(cache, 'key-1', 300, compute);
+
+    const cachedTtl = cache.set.mock.calls[0][2];
+    expect(cachedTtl).toBeGreaterThan(0);
+    expect(cachedTtl).toBeLessThanOrEqual(20);
+  });
+
+  it('does not cache expired or malformed booking references', async () => {
+    const cache = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue(undefined),
+      invalidate: jest.fn().mockResolvedValue(undefined),
+    };
+    const compute = jest.fn().mockResolvedValue({
+      data: [{ offerRef: 'expired', offerExpiresAt: new Date(Date.now() - 1000).toISOString() }],
+    });
+
+    await getOrSetFlightSearchCache(cache, 'key-1', 300, compute);
+
+    expect(cache.set).not.toHaveBeenCalled();
+  });
+
+  it('does not cache a booking reference without an explicit expiry', async () => {
+    const cache = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue(undefined),
+      invalidate: jest.fn().mockResolvedValue(undefined),
+    };
+    const compute = jest.fn().mockResolvedValue({ data: [{ offerRef: 'missing-expiry' }] });
+
+    await getOrSetFlightSearchCache(cache, 'key-1', 300, compute);
+
+    expect(cache.set).not.toHaveBeenCalled();
+  });
 });
 
 describe('flight search cache invalidation (issue #534)', () => {
