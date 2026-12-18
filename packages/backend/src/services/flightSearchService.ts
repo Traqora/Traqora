@@ -25,6 +25,7 @@ import {
   NamedFlightDataProvider,
 } from './failoverFlightDataProvider';
 import { SupplierError } from './supplier/supplierErrors';
+import { normalizedFlightSchema } from './normalizedFlightSchema';
 import { AmadeusFlightDataProvider } from './amadeus/amadeusFlightDataProvider';
 import { sloMeasure } from '../monitoring/slo';
 import { createFlightRegistryService, FlightRegistryService } from './flightRegistryService';
@@ -158,13 +159,29 @@ export class FlightSearchService {
     };
 
     report('provider_search', 0.1);
-    const flights = await measureAsync('flight_search', 'provider_search', () =>
+    const providerFlights: unknown = await measureAsync('flight_search', 'provider_search', () =>
       this.provider.search(normalizedCriteria, {
         limit: normalizedCriteria.pageSize + 1,
         offset,
         cursor: keyset,
       }, options)
     );
+    if (!Array.isArray(providerFlights)) {
+      throw new SupplierError('SUPPLIER_UNAVAILABLE', {
+        retryable: false,
+        context: { operation: 'validate_search_results' },
+      });
+    }
+    const flights = providerFlights.map((flight) => {
+      const parsed = normalizedFlightSchema.safeParse(flight);
+      if (!parsed.success) {
+        throw new SupplierError('SUPPLIER_UNAVAILABLE', {
+          retryable: false,
+          context: { operation: 'validate_search_results' },
+        });
+      }
+      return parsed.data as Flight;
+    });
     report('provider_search', 0.6, `${flights.length} offer(s) retrieved`);
 
     // The repository provider cannot be interrupted, so check before starting the registry lookups.

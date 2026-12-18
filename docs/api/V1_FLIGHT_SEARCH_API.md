@@ -110,6 +110,11 @@ failures return HTTP 400; supplier outages retain their stable codes and
 statuses documented in [Supplier Errors](./SUPPLIER_ERRORS.md). Error bodies
 include a `requestId` matching `X-Correlation-ID`.
 
+Provider results are validated against the normalized flight shape before
+enrichment. A malformed provider response fails the search with the generic
+`SUPPLIER_UNAVAILABLE` response; raw payloads and validation details are not
+returned to the client.
+
 ## Cache and offer freshness
 
 Search cache keys include normalized route/date and a digest of every remaining

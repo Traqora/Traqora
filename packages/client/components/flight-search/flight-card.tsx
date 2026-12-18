@@ -16,6 +16,10 @@ import {
   Zap
 } from "lucide-react"
 import Link from "next/link"
+import { airportChangeNotices } from "@/app/search/airport-change"
+import { AirportChangeWarning } from "@/app/search/airport-change-warning"
+import { formatAirportClock } from "@/lib/airport-time"
+import { CarrierLabels } from "./carrier-labels"
 
 
 export interface Flight {
@@ -31,9 +35,15 @@ export interface Flight {
   marketingCarrier?: string
   operatingCarrier?: string
   providerOfferId?: string
+  flightNumber?: string
   segments?: Array<{
-    marketingCarrier: string
+    origin?: string
+    destination?: string
+    from?: string
+    to?: string
+    marketingCarrier?: string
     operatingCarrier?: string
+    flightNumber?: string
   }>
   stops: number
   duration: number // in minutes
@@ -50,7 +60,6 @@ export interface Flight {
   }
   aircraft?: string
   amenities?: string[]
-  segments?: ItinerarySegment[]
 }
 
 interface FlightCardProps {
@@ -131,10 +140,15 @@ export function FlightCard({
   const airlineLogo = airlineLogos[flight.airline]
   const localDepartureDate = new Date(flight.departure_time).toLocaleDateString("en-CA")
   const hasDateMismatch = Boolean(flight.date && localDepartureDate !== flight.date)
+  const airportChangeSegments = (flight.segments || []).flatMap((segment) => {
+    const origin = segment.origin || segment.from
+    const destination = segment.destination || segment.to
+    return origin && destination ? [{ origin, destination }] : []
+  })
 
   return (
     <Card className="hover:shadow-lg transition-shadow duration-200 border-0 bg-card/50 backdrop-blur-sm">
-      <CardContent className="p-6">
+      <CardContent className="p-4 sm:p-6">
         {hasDateMismatch && (
           <div
             className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
@@ -150,9 +164,9 @@ export function FlightCard({
             <span>Freshness: {flight.provenance.freshness}</span>
           </div>
         )}
-        <div className="flex flex-col lg:flex-row lg:items-center gap-4">
+        <div className="flex min-w-0 flex-col xl:flex-row xl:items-center gap-4">
           {/* Airline Info */}
-          <div className="flex items-center gap-3 lg:w-48">
+          <div className="flex min-w-0 items-center gap-3 xl:w-48">
             {compareSelectable && (
               <Checkbox
                 id={`compare-${flight.id}`}
@@ -194,17 +208,17 @@ export function FlightCard({
           </div>
 
           {/* Flight Route & Times */}
-          <div className="flex-1">
-            <div className="flex items-center justify-between">
-              <div className="text-center">
-                <div className="text-2xl font-bold">{formatTime(flight.departure_time, flight.from)}</div>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <div className="min-w-[4rem] text-center">
+                <div className="whitespace-nowrap text-lg font-bold sm:text-2xl">{formatTime(flight.departure_time, flight.from)}</div>
                 <div className="text-sm text-muted-foreground">{flight.from}</div>
                 {flight.fromCity && (
                   <div className="text-xs text-muted-foreground">{flight.fromCity}</div>
                 )}
               </div>
 
-              <div className="flex-1 px-4">
+              <div className="min-w-0 flex-1 px-1 sm:px-4">
                 <div className="flex items-center justify-center gap-2 mb-1">
                   <div className="h-px bg-border flex-1"></div>
                   <Plane className="h-4 w-4 text-muted-foreground" />
@@ -216,8 +230,8 @@ export function FlightCard({
                 </div>
               </div>
 
-              <div className="text-center">
-                <div className="text-2xl font-bold">
+              <div className="min-w-[4rem] text-center">
+                <div className="whitespace-nowrap text-lg font-bold sm:text-2xl">
                   {flight.arrival_time ? formatTime(flight.arrival_time, flight.to) : "--:--"}
                 </div>
                 <div className="text-sm text-muted-foreground">{flight.to}</div>
@@ -227,10 +241,11 @@ export function FlightCard({
               </div>
             </div>
             <AirportChangeWarning notices={airportChangeNotices(segmentsFromFlight(flight))} />
+                      <AirportChangeWarning notices={airportChangeNotices(airportChangeSegments)} />
           </div>
 
           {/* Flight Details */}
-          <div className="lg:w-32 space-y-2">
+          <div className="grid grid-cols-2 items-center gap-2 sm:grid-cols-3 xl:block xl:w-32 xl:space-y-2">
             <Badge variant={getClassBadgeVariant(flight.class)} className="w-full justify-center">
               {getClassDisplayName(flight.class)}
             </Badge>
@@ -247,7 +262,7 @@ export function FlightCard({
           </div>
 
           {/* Pricing */}
-          <div className="lg:w-40 space-y-2">
+          <div className="grid grid-cols-2 items-center gap-2 sm:grid-cols-3 xl:block xl:w-40 xl:space-y-2">
             <div className="text-right">
               <div className="text-2xl font-bold">${flight.price}</div>
               <div className="text-sm text-muted-foreground">per person</div>

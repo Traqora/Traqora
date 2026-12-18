@@ -13,17 +13,31 @@ import { apiClient, type Airport } from "@/lib/api"
 import { useDebounce } from "@/hooks/use-debounce"
 import { ArrowUpDown, Calendar, Loader2, MapPin, Plane, Repeat, Search, Users } from "lucide-react"
 
+const calendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a valid date").refine((value) => {
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}, "Enter a valid date")
+
 const searchFormSchema = z.object({
   tripType: z.enum(["roundtrip", "oneway"]),
   from: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a valid origin airport"),
   to: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a valid destination airport"),
-  departure: z.string().min(1, "Departure date is required"),
-  return: z.string().optional(),
-  passengers: z.string().min(1, "Number of passengers is required"),
+  departure: calendarDateSchema,
+  return: calendarDateSchema.or(z.literal("")).optional(),
+  passengers: z.enum(["1", "2", "3", "4", "5", "6", "7", "8", "9"], {
+    errorMap: () => ({ message: "Choose between 1 and 9 passengers" }),
+  }),
   class: z.enum(["economy", "premium_economy", "business", "first"]),
 }).superRefine(({ from, to }, ctx) => {
   if (from && to && from === to) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "Choose a different destination airport" })
+  }
+}).superRefine(({ tripType, departure, return: returnDate }, ctx) => {
+  if (tripType !== "roundtrip") return
+  if (!returnDate) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["return"], message: "Return date is required for round trips" })
+  } else if (returnDate <= departure) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["return"], message: "Return date must be after departure" })
   }
 })
 
@@ -151,12 +165,21 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
   const getTomorrowDate = () => {
     const tomorrow = new Date()
     tomorrow.setDate(tomorrow.getDate() + 1)
-    return tomorrow.toISOString().split('T')[0]
+    return `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`
+  }
+
+  const getNextDate = (date: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00.000Z`))) {
+      return getTomorrowDate()
+    }
+    const nextDate = new Date(`${date}T00:00:00.000Z`)
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1)
+    return nextDate.toISOString().slice(0, 10)
   }
 
   return (
     <Card className="shadow-lg border-0 bg-card/50 backdrop-blur-sm">
-      <CardContent className="p-6">
+      <CardContent className="p-4 sm:p-6">
         <Form {...form}>
           <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
             {/* Trip Type Selector */}
@@ -176,6 +199,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                           onClick={() => form.setValue("tripType", "roundtrip")}
+                          aria-pressed={field.value === "roundtrip"}
                         >
                           <Repeat className="h-4 w-4" />
                           Round Trip
@@ -188,6 +212,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                           onClick={() => form.setValue("tripType", "oneway")}
+                          aria-pressed={field.value === "oneway"}
                         >
                           <Plane className="h-4 w-4" />
                           One Way
@@ -199,7 +224,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4 items-end">
               {/* From Field */}
               <FormField
                 control={form.control}
@@ -293,7 +318,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           variant="ghost"
                           size="sm"
                           aria-label="Swap origin and destination"
-                          className="absolute -right-12 top-1/2 -translate-y-1/2 h-8 w-8 p-0 hover:bg-muted"
+                          className="absolute right-1 top-1/2 -translate-y-1/2 h-8 w-8 p-0 hover:bg-muted"
                           onClick={swapLocations}
                         >
                           <ArrowUpDown className="h-4 w-4" />
@@ -374,7 +399,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                             {...field}
                             type="date"
                             id="return-date"
-                            min={form.watch("departure") || getTomorrowDate()}
+                            min={form.watch("departure") ? getNextDate(form.watch("departure")) : getTomorrowDate()}
                             className="pl-10"
                             aria-label="Return Date"
                           />
