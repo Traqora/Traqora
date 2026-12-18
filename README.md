@@ -1,5 +1,10 @@
 # Traqora – Decentralized Travel Booking on Stellar
 //WIP
+
+The v1 product boundaries, traveler/operator roles, and supported booking
+journey are documented in [V1 Product Scope](docs/V1_PRODUCT_SCOPE.md) and the
+[V1 Booking State Machine](docs/V1_BOOKING_STATE_MACHINE.md).
+
 Traqora is a decentralized travel booking platform that allows users to book flights directly using blockchain technology on the Stellar ecosystem.
 
 ## What is Traqora?

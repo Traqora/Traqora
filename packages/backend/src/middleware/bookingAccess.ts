@@ -19,7 +19,7 @@ export async function getBookingForRequester(
     throw new NotFoundError('Booking not found');
   }
 
-  const owner = booking.passenger?.sorobanAddress;
+  const owner = booking.walletAddress ?? booking.passenger?.sorobanAddress;
   if (!owner || owner !== walletAddress) {
     // Avoid leaking existence/ownership details across accounts.
     throw new NotFoundError('Booking not found');
