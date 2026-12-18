@@ -79,6 +79,12 @@ sum by (jobName, outcome) (rate(traqora_loki_job_events_total[5m]))
 
 ## SLO Monitoring for the Booking Funnel (issue #593)
 
+The proposed product-level availability, recovery, and support targets for V1
+are recorded in [V1 Search and Booking Service-Level Objectives](operations/V1_SERVICE_LEVEL_OBJECTIVES.md).
+Those draft availability targets are not yet represented by the latency
+instrumentation below and must not be reported as measured until an availability
+SLI is deployed.
+
 The backend records one terminal SLO event for each measured operation
 (`search`, `booking`, or `refund`). A fulfilled operation is `good` when its
 elapsed time is at or below the configured target; an operation that exceeds

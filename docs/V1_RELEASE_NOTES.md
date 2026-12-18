@@ -31,6 +31,13 @@ Contract](./api/V1_BOOKING_API_CONTRACT.md). Operators must use the deployment
 and smoke-check procedures in the [V1 Operator Deployment Runbook](./operations/V1_DEPLOYMENT_RUNBOOK.md)
 before enabling a release.
 
+Draft product decisions for the pilot are tracked in [launch markets](./operations/V1_LAUNCH_MARKETS.md),
+[payment and refund policy](./operations/V1_PAYMENT_METHOD.md), and [service-level
+objectives](./operations/V1_SERVICE_LEVEL_OBJECTIVES.md). The repeatable
+[acceptance walkthroughs](./operations/V1_ACCEPTANCE_WALKTHROUGHS.md) are for
+approved non-production environments. These records do not override the launch
+readiness or security review decisions.
+
 ## Customer-facing limitations
 
 - Search results are limited to inventory returned by configured providers;
