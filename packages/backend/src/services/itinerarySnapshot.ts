@@ -33,6 +33,21 @@ export interface SnapshotReprice {
   travelerAccepted: boolean;
 }
 
+export interface AcceptedPriceQuote {
+  /** Exact quoted total in integer minor units (cents). */
+  quotedCents: number;
+  /** ISO-4217 currency code of the accepted quote. */
+  currency: string;
+  /** ISO-8601 expiry timestamp of the supplier offer. */
+  expiresAt: string | null;
+  /** Server-side SupplierOffer UUID. */
+  supplierOfferId: string;
+  /** Upstream provider offer reference. */
+  providerOfferId: string | null;
+  /** Timestamp when checkout accepted the quote. */
+  acceptedAt: string;
+}
+
 export interface ItinerarySnapshotV1 {
   version: typeof ITINERARY_SNAPSHOT_VERSION;
   bookedAt: string;
@@ -57,6 +72,8 @@ export interface ItinerarySnapshotV1 {
     currency: string;
     segments: SnapshotSegment[];
   } | null;
+  /** Accepted price quote frozen at checkout start (#1083). */
+  acceptedQuote: AcceptedPriceQuote | null;
   reprice: SnapshotReprice | null;
 }
 
@@ -94,6 +111,21 @@ export interface BuildSnapshotInput {
   now?: Date;
 }
 
+export function buildAcceptedPriceQuote(
+  offer: SupplierOffer | null,
+  now: Date = new Date(),
+): AcceptedPriceQuote | null {
+  if (!offer) return null;
+  return {
+    quotedCents: offer.priceCents,
+    currency: offer.currency,
+    expiresAt: offer.expiresAt ? offer.expiresAt.toISOString() : null,
+    supplierOfferId: offer.id,
+    providerOfferId: offer.providerOfferId ?? null,
+    acceptedAt: now.toISOString(),
+  };
+}
+
 export function buildItinerarySnapshot(input: BuildSnapshotInput): ItinerarySnapshotV1 {
   const { flight, offer, reprice = null } = input;
   const now = input.now ?? new Date();
@@ -124,6 +156,7 @@ export function buildItinerarySnapshot(input: BuildSnapshotInput): ItinerarySnap
           segments: extractSegments(offer),
         }
       : null,
+    acceptedQuote: buildAcceptedPriceQuote(offer, now),
     reprice,
   };
 }
