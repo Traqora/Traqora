@@ -19,6 +19,25 @@ or service has been added to the release. If a reviewer identifies new scope,
 the Release Manager either removes it from the release or obtains a new scope
 decision before asking for sign-off again.
 
+## Release exit criteria
+
+Each exit criterion has one accountable owner. A release remains NO-GO while
+any required evidence is missing, any blocking finding is unresolved, or any
+owner has recorded NO-GO.
+
+| Area | Accountable owner | Verifiable exit criteria | Evidence |
+| --- | --- | --- | --- |
+| Product | Product Owner | V1 scope and supported markets are approved; each included flow has an acceptance outcome; no unapproved capability is included. | Release change record, [launch markets](./operations/V1_LAUNCH_MARKETS.md), [acceptance walkthroughs](./operations/V1_ACCEPTANCE_WALKTHROUGHS.md), and [booking data authority](./architecture/BOOKING_DATA_SOURCE_OF_TRUTH.md). |
+| Security and privacy | Security Owner | No unresolved blocking security/privacy finding; accepted residual risks have an owner and due date; sensitive traveler data stays off-chain and is absent from metrics/logs. Accessibility is signed off for touched UI, or explicitly marked not applicable when no UI changed. | [V1 Security and Privacy Release Review](./security/V1_RELEASE_REVIEW.md), privacy review, and accessibility review record. |
+| Operations | Platform Owner | Production configuration and health checks pass; dashboards and alerts receive data; on-call and support escalation are staffed; smoke walkthroughs have recorded results. | [V1 Operator Deployment Runbook](./operations/V1_DEPLOYMENT_RUNBOOK.md), [smoke checklist](./operations/smoke-checklist.md), and monitoring dashboard links. |
+| Data migration | Backend Owner | Current schema version and target version are recorded; migrations apply in order; post-migration integrity checks pass; backup/restore point and any irreversible or forward-only migration are explicitly recorded. | Migration log, schema-version query result, integrity-check result, and backup identifier in the release change record. |
+| Rollback readiness | Release Manager with Backend, Client, Platform, and Contracts Owners | Previous known-good artifacts are available; rollback sequence and migration compatibility are documented; a rollback drill or approved recovery rehearsal has recorded results; restored-version smoke checks pass. Contract rollback follows its timelock procedure. | Drill/rehearsal record, artifact identifiers, [deployment runbook rollback steps](./operations/V1_DEPLOYMENT_RUNBOOK.md), and incident/change record. |
+
+These gates are evidence requirements, not additional product features. A
+failed migration integrity check, unavailable rollback artifact, unresolved
+security blocker, or failed smoke step is an explicit NO-GO. Do not mark an
+unperformed check as passed based on documentation or test-suite results alone.
+
 ## Sign-off matrix
 
 | Area | Accountable role | What is being signed | Evidence | Decision | Signature and date |

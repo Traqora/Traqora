@@ -144,6 +144,56 @@ export const flightSearchBodySchema = z
 
 export type FlightSearchBody = z.infer<typeof flightSearchBodySchema>;
 
+const calendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}, "Expected a valid calendar date");
+
+/** Round-trip search validates and pages the two legs independently. */
+export const flightRoundTripSearchBodySchema = z
+  .object({
+    ...searchShape,
+    date: calendarDateSchema,
+    returnDate: calendarDateSchema,
+    tripType: z.literal("round_trip").optional(),
+    cursor: z.never().optional(),
+    outbound_cursor: z.string().optional(),
+    inbound_cursor: z.string().optional(),
+    airlines: bodyAirlinesSchema,
+    stops: bodyStopsSchema,
+  })
+  .superRefine((query, ctx) => {
+    refineSearchQuery(query, ctx);
+    const origin = query.origin || query.from;
+    const destination = query.destination || query.to;
+    if (origin && destination && origin === destination) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["destination"],
+        message: "origin and destination must differ",
+      });
+    }
+    if (
+      query.from && query.to && query.origin && query.destination &&
+      (query.from !== query.origin || query.to !== query.destination)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["origin"],
+        message: "from/to and origin/destination must describe the same route",
+      });
+    }
+    if (query.returnDate <= query.date) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["returnDate"],
+        message: "returnDate must be later than date",
+      });
+    }
+  });
+
+export type FlightRoundTripSearchBody = z.infer<typeof flightRoundTripSearchBodySchema>;
+
 // ---------------------------------------------------------------------------
 // Unsupported-combination rejection
 // ---------------------------------------------------------------------------

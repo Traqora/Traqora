@@ -50,6 +50,16 @@ export interface Flight {
   priceBreakdown?: FlightPriceBreakdown;
 }
 
+/**
+ * Booking-ready provider result. `offerRef` is the stable opaque server key;
+ * `providerOfferId` is provider-scoped and must not be used as a global key.
+ */
+export interface ProviderNeutralFlightOffer extends Flight {
+  providerOfferId: string;
+  offerRef: string;
+  offerExpiresAt: string;
+}
+
 export interface EnrichedFlight extends Flight {
   /** Currency the displayed `price`/`pricing` values are denominated in. */
   currency?: string;

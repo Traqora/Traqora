@@ -12,8 +12,12 @@ future market or booking workflow.
 
 - Search flight offers by route, departure date, traveler count, cabin, nonstop
   preference, maximum price, and included airline codes.
-- Map supported Amadeus offers into Traqora flight search results and continue
-  the existing on-chain inventory/reservability checks.
+- Map supported Amadeus offers into the provider-neutral
+  [V1 offer contract](./operations/PROVIDER_OFFER_TRACKING.md) and continue the
+  existing on-chain inventory/reservability checks.
+- Search round trips through `POST /api/v1/flights/search/round-trip`; outbound
+  and inbound results have separate bounded pages and cursors. This combines
+  two searches and does not create a protected connection or reservation.
 - Read flight status through the existing Amadeus schedule endpoint.
 - Run a credential-safe sandbox smoke check for authentication, offer search,
   and offer pricing lookup.

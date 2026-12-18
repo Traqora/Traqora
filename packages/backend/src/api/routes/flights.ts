@@ -19,10 +19,12 @@ import {
 import { searchAirports } from "../../services/airports/airportRegistry";
 import {
   FlightSearchBody,
+  FlightRoundTripSearchBody,
   FlightSearchQuery,
   airportCodeSchema,
   assertSupportedSearchCombinations,
   flightSearchBodySchema,
+  flightRoundTripSearchBodySchema,
   flightSearchQuerySchema,
 } from "../schemas/flightSearch";
 import { invalidateFlightSearchCacheForFlight } from "../../services/cache";
@@ -174,6 +176,59 @@ export const createFlightRoutes = (
     }
   };
 
+  const executeRoundTripSearch = async (q: FlightRoundTripSearchBody, res: Response) => {
+    assertSupportedSearchCombinations({
+      tripType: "one_way",
+      stops: q.stops,
+      airlines: q.airlines,
+      price_min: q.price_min,
+      price_max: q.price_max,
+    });
+
+    const signal = clientDisconnectSignal(res);
+    const { currency: _currency, ...baseCriteria } = toSearchRequest(q as FlightSearchBody);
+    const origin = q.origin || q.from || "";
+    const destination = q.destination || q.to || "";
+
+    try {
+      const [outbound, inbound] = await Promise.all([
+        flightSearchService.searchFlights(
+          {
+            ...baseCriteria,
+            from: origin,
+            to: destination,
+            date: q.date,
+            cursor: q.outbound_cursor,
+          },
+          { signal },
+        ),
+        flightSearchService.searchFlights(
+          {
+            ...baseCriteria,
+            from: destination,
+            to: origin,
+            date: q.returnDate,
+            cursor: q.inbound_cursor,
+          },
+          { signal },
+        ),
+      ]);
+
+      if (signal.aborted) return;
+      const [outboundConverted, inboundConverted] = await Promise.all([
+        convertFlightSearchResultCurrency(outbound, q.currency),
+        convertFlightSearchResultCurrency(inbound, q.currency),
+      ]);
+      return res.status(200).json({
+        outbound: outboundConverted,
+        inbound: inboundConverted,
+      });
+    } catch (error: any) {
+      if (signal.aborted) return;
+      throw toSearchError(error, "Invalid round-trip search request");
+    }
+  };
+
   router.get("/search", asyncHandler(async (req, res) => {
     const parsed = flightSearchQuerySchema.safeParse(req.query);
     if (!parsed.success) {
@@ -193,6 +248,15 @@ export const createFlightRoutes = (
     }
 
     return executeOneWaySearch(parsed.data, res);
+  }));
+
+  router.post("/search/round-trip", asyncHandler(async (req, res) => {
+    const parsed = flightRoundTripSearchBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestError("Invalid round-trip search parameters", parsed.error.flatten());
+    }
+
+    return executeRoundTripSearch(parsed.data, res);
   }));
 
   if (searchJobService) {
