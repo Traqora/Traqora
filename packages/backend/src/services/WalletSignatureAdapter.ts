@@ -26,6 +26,7 @@ export class StandardXdrAdapter implements IWalletSignatureAdapter {
             const memoHash = transaction.memo.value;
             if (
                 transaction.source !== publicKey ||
+                transaction.operations.length !== 0 ||
                 transaction.memo.type !== 'hash' ||
                 !Buffer.isBuffer(memoHash) ||
                 !memoHash.equals(expectedMemoHash)

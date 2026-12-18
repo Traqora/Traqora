@@ -20,6 +20,7 @@ interface VerifyResponse {
     expiresIn: number;
     walletAddress: string;
     walletType: string;
+    accountCreated?: boolean;
 }
 
 export interface BiometricCredentialInfo {
@@ -176,7 +177,7 @@ export class AuthService {
         let networkPassphrase = '';
         if (config.stellarNetwork === 'testnet' || config.stellarNetwork === 'standalone') {
             networkPassphrase = 'Test SDF Network ; September 2015';
-        } else if (config.stellarNetwork === 'mainnet') {
+        } else if (config.stellarNetwork === 'mainnet' || config.stellarNetwork === 'production') {
             networkPassphrase = 'Public Global Stellar Network ; September 2015';
         }
 
@@ -191,7 +192,9 @@ export class AuthService {
 
         // Upsert User
         let user = await this.userRepository.findOne({ where: { walletAddress } });
+        let accountCreated = false;
         if (!user) {
+            accountCreated = true;
             user = this.userRepository.create({
                 walletAddress,
                 walletType,
@@ -201,14 +204,25 @@ export class AuthService {
         } else {
             user.lastLoginAt = new Date();
         }
-        await this.userRepository.save(user);
+        try {
+            await this.userRepository.save(user);
+        } catch (error: any) {
+            const databaseCode = error?.code ?? error?.driverError?.code;
+            if (databaseCode === '23505' || databaseCode === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+                throw new Error('WALLET_BINDING_CONFLICT');
+            }
+            throw error;
+        }
 
         // Check if 2FA is enabled
         if (user.twoFactorEnabled) {
             throw new Error('TWO_FACTOR_REQUIRED');
         }
 
-        return this.issueTokens(walletAddress, walletType);
+        return {
+            ...(await this.issueTokens(walletAddress, walletType)),
+            accountCreated,
+        };
     }
 
     /*

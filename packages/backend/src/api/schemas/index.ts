@@ -28,6 +28,17 @@ export const verifyTwoFactorSchema = z.object({
   isBackupCode: z.boolean().optional(),
 });
 
+export const verifyTwoFactorSchema = z.object({
+  walletAddress: z.string().min(56).max(56).startsWith('G'),
+  token: z.string().trim().min(1),
+  isBackupCode: z.boolean().optional(),
+});
+
+export const accountRecoverySchema = z.object({
+  walletAddress: z.string().min(56).max(56).startsWith('G'),
+  recoveryCode: z.string().trim().min(1),
+});
+
 export const V1_BOOKING_CONTRACT_VERSION = 'v1' as const;
 
 const iataNameRegex = /^[A-Za-z\s'\-]+$/;

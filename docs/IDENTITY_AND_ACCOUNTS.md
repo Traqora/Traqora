@@ -15,6 +15,14 @@ Each wallet address is a separate account in v1. Email matching does not merge
 accounts, transfer bookings, or recover an account. Linking multiple wallets,
 email/password login, and email-based account recovery are out of scope.
 
+If two-factor authentication is enabled, an owner can recover a session with
+the wallet address and one unused backup code at `POST /api/v1/auth/recover`.
+Recovery consumes the code and returns the same token pair as sign-in. Unknown
+wallets and invalid/used codes receive the same generic unauthorized response;
+recovery attempts are audited without storing the code. Without two-factor
+authentication, normal wallet challenge sign-in restores access. Losing both
+the wallet and all backup codes cannot be recovered within v1.
+
 ## Email and booking contact
 
 `passengers.email` is encrypted traveler contact data attached to a booking's
@@ -32,6 +40,9 @@ at rest.
 
 - Wallet signature is the account authentication factor.
 - A wallet address is canonical and unique for an account.
+- The wallet address is the account primary key. V1 does not link or reassign a
+  wallet to another account; database uniqueness rejects a concurrent duplicate
+  enrollment and records a wallet-binding conflict event.
 - Email is optional booking contact information and remains separate from the
   wallet account.
 - Changing a contact email does not change account identity or wallet access.
@@ -45,3 +56,7 @@ at rest.
   window. Execution removes account-only profile, preference, search, biometric,
   and document data while retaining booking, passenger, consent, and audit
   records required for legal obligations.
+- Sign-in success/failure, account creation, recovery success/failure, MFA
+  changes, and wallet-binding conflicts are stored in the tamper-evident security
+  audit log. Signatures, nonces, refresh tokens, and recovery codes are never
+  included in event details.

@@ -17,7 +17,7 @@
     "lint:pr-template": "node scripts/lint-pr-template.js",
     "test:pr-template": "jest scripts/__tests__/lint-pr-template.test.js",
     "typecheck": "npm run typecheck --workspaces",
-    "test:scripts": "bash scripts/tests/network-guard.test.sh && node --test scripts/__tests__/check-compose-prod-parity.test.js scripts/__tests__/check-local-env.test.js scripts/__tests__/local-ops-docs.test.js scripts/__tests__/contract-audit-checklist.test.js scripts/__tests__/llvm-cov-gate.test.js scripts/__tests__/workspace-checks.test.js",
+  "test:scripts": "bash scripts/tests/network-guard.test.sh && node --test scripts/__tests__/check-compose-prod-parity.test.js scripts/__tests__/check-local-env.test.js scripts/__tests__/local-ops-docs.test.js scripts/__tests__/contract-audit-checklist.test.js scripts/__tests__/llvm-cov-gate.test.js scripts/__tests__/workspace-checks.test.js scripts/__tests__/flight-supplier-v1.test.js",
     "check:local": "node scripts/check-local-env.js",
     "check:v1": "npm run build && npm test",
     "clean": "npm run clean --workspaces"
