@@ -12,7 +12,7 @@ export const convertFlightSearchResultCurrency = async (
   result: FlightSearchResponse,
   targetCurrency: string,
 ): Promise<FlightSearchResponse> => {
-  const currency = targetCurrency.toUpperCase();
+  const currency = CurrencyService.assertSupportedCurrency(targetCurrency);
   if (currency === 'USD') {
     return result;
   }
