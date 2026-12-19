@@ -116,6 +116,10 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 - Check booking service logs and payment gateway behavior.
 - Verify contract and blockchain transaction status.
 - Confirm external inventory or pricing APIs are healthy.
+- If you see many `409 OFFER_UNAVAILABLE` responses in the logs, the upstream
+  supplier (Amadeus or an airline adapter) is reporting flights as unavailable.
+  This is not an application error; it means the offer genuinely expired between
+  search and checkout. See the `OFFER_UNAVAILABLE` section below for details.
 
 **Resolution:**
 - Throttle or pause booking traffic if needed.
@@ -127,6 +131,32 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 - Implement backpressure for upstream services.
 
 **Dashboard:** booking failure rate, payment success, API error rate.
+
+### OFFER_UNAVAILABLE — inventory expired at checkout
+
+**What it means:** A user attempted to book a flight but the supplier (Amadeus
+or an airline adapter) reported the offer as no longer available (seats sold out,
+offer expired, flight cancelled). The backend returns `HTTP 409` with
+`code: "OFFER_UNAVAILABLE"` and `retryable: true`. No booking record is created;
+the original `flightId` is included in the response so the client can send the
+user back to search.
+
+**What to look for in logs:**
+```
+Booking rejected: flight is cancelled  { flightId, flightNumber }
+Booking rejected: supplier reports offer unavailable  { flightId, flightNumber }
+```
+
+**What to do:**
+- A spike in `OFFER_UNAVAILABLE` errors indicates stale cached flight offers
+  or a surge in demand for popular routes. No manual intervention is needed —
+  this is handled cleanly with no dangling booking records.
+- If a specific flight is consistently triggering `OFFER_UNAVAILABLE`, check
+  whether the flight sync service has updated its `status` to `CANCELLED` and
+  whether the UI is caching stale search results.
+
+**No incident action required unless** the rate exceeds expected demand-driven
+spikes or the flight data is not syncing from Amadeus.
 
 ---
 

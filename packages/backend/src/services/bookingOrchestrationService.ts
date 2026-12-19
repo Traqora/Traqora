@@ -11,7 +11,7 @@ import { GroupBookingService } from "./groupBooking";
 import { logger } from "../utils/logger";
 import { withRetries } from "./retry";
 import { config } from "../config";
-import { BadRequestError } from "../utils/errors";
+import { BadRequestError, InventoryUnavailableError } from "../utils/errors";
 import { FareRulesService, FareClass } from "./fareRulesService";
 import type {
   ChangeFeeQuote,
@@ -199,6 +199,22 @@ export class BookingOrchestrationService {
   private flightRepo = AppDataSource.getRepository(Flight);
   private passengerRepo = AppDataSource.getRepository(Passenger);
 
+  /**
+   * Optional supplier availability check injected at construction time.
+   * Defaults to a no-op. Tests and future Amadeus wiring can inject a real
+   * check; it must throw InventoryUnavailableError when the offer is gone.
+   */
+  private readonly supplierAvailabilityCheck: (
+    flight: Flight,
+  ) => Promise<void>;
+
+  constructor(
+    supplierAvailabilityCheck?: (flight: Flight) => Promise<void>,
+  ) {
+    this.supplierAvailabilityCheck =
+      supplierAvailabilityCheck ?? ((_flight) => Promise.resolve());
+  }
+
   async createBooking(params: {
     flightId: string;
     passenger: {
@@ -215,7 +231,45 @@ export class BookingOrchestrationService {
       where: { id: params.flightId },
     });
     if (!flight) throw new Error("Flight not found");
-    if (flight.seatsAvailable <= 0) throw new Error("Flight sold out");
+
+    // Detect supplier-side unavailability before touching any DB state.
+    // A CANCELLED flight status means the supplier (Amadeus / airline) has
+    // already reported it as unavailable.
+    if (flight.status === "CANCELLED") {
+      logger.warn("Booking rejected: flight is cancelled", {
+        flightId: flight.id,
+        flightNumber: flight.flightNumber,
+      });
+      throw new InventoryUnavailableError(flight.id);
+    }
+
+    // Run any injected supplier availability check (e.g. Amadeus offer-price
+    // verification). This must throw InventoryUnavailableError when the offer
+    // has expired or seats are gone on the supplier side.
+    try {
+      await this.supplierAvailabilityCheck(flight);
+    } catch (err) {
+      if (err instanceof InventoryUnavailableError) {
+        logger.warn("Booking rejected: supplier reports offer unavailable", {
+          flightId: flight.id,
+          flightNumber: flight.flightNumber,
+        });
+        throw err;
+      }
+      // A non-availability error from the supplier is unexpected; re-throw so
+      // the caller sees a generic failure, not a silent no-op.
+      logger.error("Supplier availability check failed with unexpected error", {
+        flightId: flight.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+
+    // Local inventory exhausted: same checkout-stop semantics as a supplier
+    // "offer unavailable" response.
+    if (flight.seatsAvailable <= 0) {
+      throw new InventoryUnavailableError(flight.id, "Flight sold out");
+    }
 
     const updated = await this.flightRepo
       .createQueryBuilder()
@@ -225,7 +279,10 @@ export class BookingOrchestrationService {
       .andWhere("seatsAvailable > 0")
       .execute();
 
-    if (!updated.affected) throw new Error("Flight sold out");
+    // Lost the concurrent seat-decrement race: treat as inventory unavailable.
+    if (!updated.affected) {
+      throw new InventoryUnavailableError(flight.id, "Flight sold out");
+    }
 
     const passenger = this.passengerRepo.create(params.passenger);
     await this.passengerRepo.save(passenger);

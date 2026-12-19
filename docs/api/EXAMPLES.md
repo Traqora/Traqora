@@ -175,6 +175,28 @@ Response `201` (abridged):
 
 Complete payment by signing and submitting the returned on-chain transaction with your Stellar wallet; the booking then transitions to `confirmed` once the Soroban booking contract settles.
 
+#### Error — offer no longer available (409)
+
+If the flight offer has expired or the airline reports no seats at checkout time, the server returns `409` with code `OFFER_UNAVAILABLE`. No booking record is created. The client should redirect the user back to flight search.
+
+```json
+{
+  "success": false,
+  "error": {
+    "message": "The selected flight offer is no longer available. Please search again.",
+    "code": "OFFER_UNAVAILABLE",
+    "details": {
+      "flightId": "3f9a1c2e-8c4f-4b7e-9d2a-1f6e5b4a3c21"
+    },
+    "retryable": true,
+    "requestId": "req-abc123",
+    "timestamp": "2026-08-26T12:10:00.000Z"
+  }
+}
+```
+
+`retryable: true` means the user can search again and attempt a different or refreshed offer. The original `flightId` is included so the client can pre-populate the search.
+
 Retrieve a booking:
 
 ```bash

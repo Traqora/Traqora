@@ -93,7 +93,7 @@ const createBookingSchema = z.object({
   passenger: passengerSchema,
 });
 
-import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
+import { BadRequestError, NotFoundError, ConflictError, InternalServerError, InventoryUnavailableError } from "../../utils/errors";
 
 router.post(
   "/",
@@ -154,8 +154,26 @@ router.post(
         data: booking,
       });
     } catch (error: any) {
+      // Log the internal error details server-side only; never expose supplier
+      // messages to the API caller.
       logger.error("Booking creation failed", { error: error.message });
-      
+
+      if (error instanceof InventoryUnavailableError) {
+        // Return 409 with enough context for the client to redirect to search.
+        // Deliberately omit a booking ID — none was committed.
+        return res.status(409).json({
+          success: false,
+          error: {
+            message: "The selected flight offer is no longer available. Please search again.",
+            code: "OFFER_UNAVAILABLE",
+            details: { flightId: error.flightId },
+            retryable: true,
+            requestId: String(res.locals.requestId || "unknown"),
+            timestamp: new Date().toISOString(),
+          },
+        });
+      }
+
       if (error.message === "Flight not found") {
         throw new NotFoundError(error.message);
       }
