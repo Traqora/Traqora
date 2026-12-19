@@ -1,5 +1,10 @@
 # Traqora – Decentralized Travel Booking on Stellar
 //WIP
+
+The v1 product boundaries, traveler/operator roles, and supported booking
+journey are documented in [V1 Product Scope](docs/V1_PRODUCT_SCOPE.md) and the
+[V1 Booking State Machine](docs/V1_BOOKING_STATE_MACHINE.md).
+
 Traqora is a decentralized travel booking platform that allows users to book flights directly using blockchain technology on the Stellar ecosystem.
 
 ## What is Traqora?
@@ -23,6 +28,9 @@ All bookings are handled through secure Soroban-based smart contracts on the Ste
 ### Crypto Payments
 Payments can be made using stablecoins or native tokens on the Stellar platform.
 
+### Booking Lifecycle Recovery & Refund Automation
+Detailed operational documentation for booking failure recovery (supplier timeout, payment pending, contract pending, and partial completion) is available in [docs/operations/BOOKING_LIFECYCLE_RECOVERY.md](docs/operations/BOOKING_LIFECYCLE_RECOVERY.md).
+
 ### Refund Automation
 Cancellations and refund processes are automatically executed via smart contracts, ensuring fast and fair resolutions.
 
@@ -35,6 +43,32 @@ Frequent travelers are rewarded through a decentralized loyalty program built in
 ## Technology Stack
 
 Traqora is built using a robust and scalable tech stack designed for performance and security on the Stellar network.
+
+## Architecture Diagram
+
+```mermaid
+graph TD
+    subgraph Client Layer
+        UI[Next.js Client App] -->|JWT / REST API| BE[Express Backend API]
+        UI -->|Freighter / Stellar Wallets Kit| SW[Stellar Network]
+    end
+
+    subgraph Backend Services
+        BE -->|TypeORM| DB[(PostgreSQL / SQLite DB)]
+        BE -->|Soroban RPC / Horizon| SW
+        BE -->|Amadeus / Flight Providers| FP[External Flight Providers]
+    end
+
+    subgraph Stellar Soroban Smart Contracts
+        SW --> BC[Booking Contract]
+        SW --> AC[Airline Contract]
+        SW --> RC[Refund & Automation Contract]
+        SW --> LC[Loyalty Contract]
+        SW --> GC[Governance Contract]
+        SW --> TC[TRQ Token Contract]
+        SW --> DC[Dispute Resolution Contract]
+    end
+```
 
 Blockchain:  
 - Stellar (Layer 1 blockchain)
@@ -106,7 +140,12 @@ flowchart TB
 - **`monitoring/`** — Prometheus, Grafana, Loki and Alertmanager configuration (see [docs/monitoring.md](./docs/monitoring.md)).
 - **`terraform/`** — Infrastructure as code for cloud environments.
 
-For deployment procedures see [docs/deployment-guide.md](./docs/deployment-guide.md) and the [Contract Deployment Runbook](./docs/operations/CONTRACT_DEPLOYMENT_RUNBOOK.md).
+For deployment procedures see [docs/deployment-guide.md](./docs/deployment-guide.md), the [V1 Operator Deployment Runbook](./docs/operations/V1_DEPLOYMENT_RUNBOOK.md) and the [Contract Deployment Runbook](./docs/operations/CONTRACT_DEPLOYMENT_RUNBOOK.md). Release accountability is recorded in the [V1 Launch Readiness Sign-off](./docs/LAUNCH_READINESS.md).
+
+### V1 booking surface
+
+- [V1 booking detail contract](./packages/client/docs/V1_BOOKING_DETAIL_CONTRACT.md): missing, unauthorized, pending and unavailable detail states, plus supplier schedule change display.
+- [V1 cancellation eligibility rules](./packages/backend/docs/CANCELLATION_ELIGIBILITY.md): decision matrix combining platform status with supplier fare rules.
 
 ## Glossary
 
@@ -115,6 +154,7 @@ For deployment procedures see [docs/deployment-guide.md](./docs/deployment-guide
 | **Booking** | A reservation of a flight recorded off-chain in the backend and anchored on-chain via the booking Soroban contract. |
 | **Refund** | The return of funds to a passenger after cancellation or service failure. Refunds can be automatic (policy-eligible) or manual (admin-reviewed). |
 | **Dispute** | A formal disagreement raised by a passenger or operator over a booking or refund. Disputes are tracked off-chain and resolved via admin review or on-chain resolution. |
+| **Dispute lifecycle** | `open` → `evidence_submission` → `under_review` → `resolved` → `closed`, with `appealed` re-opening a resolved dispute (see [Dispute Evidence Uploads](./packages/backend/docs/DISPUTE_EVIDENCE_UPLOADS.md)). |
 | **Soroban** | The native smart contracts platform of the Stellar network, used by Traqora for booking, refund, dispute and loyalty logic. |
 | **Timelock** | The mandatory 48-hour delay between scheduling and executing a contract upgrade (see [Upgrade Procedure](./contracts/UPGRADE_PROCEDURE.md)). |
 | **XLM** | The native asset of the Stellar network, used to pay transaction fees. |
@@ -122,19 +162,19 @@ For deployment procedures see [docs/deployment-guide.md](./docs/deployment-guide
 
 ## Local Development with Docker
 
-For a quick and easy setup of the entire development environment (including PostgreSQL, Redis, and a local Stellar node), we recommend using Docker Compose.
+For the complete local stack, Docker Compose starts PostgreSQL and Redis first, then the standalone Stellar node, backend, and client. PostgreSQL, Redis, and the Stellar node are required by the default backend path; the frontend client and opt-in Redis Cluster profile are optional.
 
 Refer to the [DOCKER_SETUP.md](./DOCKER_SETUP.md) for detailed instructions.
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ## Installation & Setup
 
 Before you begin, ensure the following tools are installed on your machine:
 - [Stellar CLI](https://developers.stellar.org/docs/tools/developer-shells) (to interact with the Stellar network)
-- Node.js (v18 or higher)
+- Node.js 20.19.0 (see `.nvmrc`) and npm 10.8.2 (see `package.json`)
 - Git (to clone and manage the repository)
 - Docker & Docker Compose (optional, for local infrastructure dependencies)
 
@@ -159,24 +199,33 @@ cp packages/backend/env.example packages/backend/.env
 ```
 Open these files and configure the environment variables as needed. Refer to the comments in [env.example](./env.example) and [packages/backend/env.example](./packages/backend/env.example) for detailed information on types and default values.
 
+For a single table of every variable with its type, default and description, see the [Environment Variable Reference](./docs/ENV_REFERENCE.md). It is generated from the `env.example` files. See [packages/backend/docs/ENV_DOCS.md](./packages/backend/docs/ENV_DOCS.md) for how to add a variable.
+
+`env.example` contains local development defaults. [`env.production.example`](./env.production.example) shows production endpoints and required variable names with deliberately invalid placeholders; inject real secrets through the deployment secret manager. The v1 wallet/email identity boundary is documented in [Identity and Accounts](./docs/IDENTITY_AND_ACCOUNTS.md).
+
 ### Step 3: Install Dependencies
 
-From the repository root, install dependencies for the entire monorepo:
+From the repository root, install the locked dependencies for the entire monorepo:
 ```bash
-npm install
+npm ci
 ```
 
-> **Note:** Some packages in this project depend on React 19, which may cause peer dependency warnings with older tooling. If you see `ERESOLVE` errors during install, append the `--legacy-peer-deps` flag:
-> ```bash
-> npm install --legacy-peer-deps
-> ```
+Run the local environment check to verify runtimes, dependencies, Compose configuration, and required variable names without displaying secret values:
+```bash
+npm run check:local
+```
+
+After migrations are applied, add the repeatable local fixtures with `NODE_ENV=development npm run db:seed:dev --workspace=packages/backend`. For restart, migration recovery, or a full local reset, follow [Local Reset and Recovery](./docs/operations/LOCAL_RESET_RECOVERY.md).
 
 ### Step 4: Run the Application
 
 To run both the backend and client packages in development mode:
 ```bash
+docker compose up -d db redis stellar
 npm run dev
 ```
+
+Compose health checks gate backend startup on PostgreSQL, Redis, and Stellar. Check readiness with `docker compose ps`; each of those services should report `healthy` before debugging application startup.
 
 Alternatively, you can run individual packages:
 ```bash
@@ -223,3 +272,4 @@ We welcome contributions from the community. Please refer to our [Contributing G
 
 This project is licensed under the MIT License. See the LICENSE file for more information.
 
+<!-- Keep zero-downtime migrations, backup restore, env-drift checks, and GDPR erasure export aligned. -->

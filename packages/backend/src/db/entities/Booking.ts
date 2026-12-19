@@ -10,6 +10,8 @@ export type BookingStatus =
   | 'onchain_pending'
   | 'onchain_submitted'
   | 'confirmed'
+  | 'cancelled'
+  | 'CANCELED'
   | 'failed'
   | 'refunded'
   | 'refund_rejected';
@@ -61,6 +63,24 @@ export class Booking {
 
   @Column({ type: 'text', nullable: true })
   lastError?: string | null;
+
+  /** Supplier's offer id, copied from the stored offer (#914). */
+  @Index()
+  @Column({ type: 'varchar', length: 256, nullable: true })
+  providerOfferId?: string | null;
+
+  /** Stored supplier offer this booking was made from (#1050). */
+  @Index()
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'varchar' : 'uuid', nullable: true })
+  supplierOfferId?: string | null;
+
+  /**
+   * Frozen copy of the itinerary purchased (#1060): route, times, carrier,
+   * price paid, offer reference and any reprice confirmation. Survives later
+   * changes to the flights row or offer expiry/purge.
+   */
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'simple-json' : 'jsonb', nullable: true })
+  itinerarySnapshot?: Record<string, unknown> | null;
 
   @CreateDateColumn({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz' })
   createdAt!: Date;

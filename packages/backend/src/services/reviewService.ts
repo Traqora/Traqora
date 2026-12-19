@@ -1,9 +1,48 @@
 import { AppDataSource } from '../db/dataSource';
+import { AdminRole } from '../db/entities/AdminUser';
 import { Review, ReviewStatus } from '../db/entities/Review';
 import { Booking } from '../db/entities/Booking';
 import { User } from '../db/entities/User';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../utils/errors';
 import { logger } from '../utils/logger';
+
+export const REVIEW_MODERATOR_ROLES: ReadonlySet<AdminRole> = new Set(['admin', 'super_admin']);
+
+export interface ReviewModeratorContext {
+  actorId: string;
+  role: AdminRole;
+}
+
+export interface ReviewModerationAuditEntry {
+  actorId: string;
+  role: AdminRole;
+  status: ReviewStatus;
+  reason: string;
+  moderatedAt: string;
+}
+
+/**
+ * Verify that the caller has an authorized moderation role and provided
+ * both a non-empty actor identifier and moderation reason (#1382).
+ */
+export function assertCanModerateReview(
+  actorId: string,
+  role: AdminRole,
+  reason: string,
+): { actorId: string; role: AdminRole; reason: string } {
+  const cleanActor = String(actorId ?? '').trim();
+  if (!cleanActor) {
+    throw new BadRequestError('Moderator actor ID is required');
+  }
+  if (!REVIEW_MODERATOR_ROLES.has(role)) {
+    throw new ForbiddenError('Only admin or super_admin roles may moderate reviews');
+  }
+  const cleanReason = String(reason ?? '').trim();
+  if (!cleanReason) {
+    throw new BadRequestError('Moderation reason is required');
+  }
+  return { actorId: cleanActor, role, reason: cleanReason };
+}
 
 export interface CreateReviewParams {
   airlineCode: string;
@@ -349,9 +388,15 @@ export class ReviewService {
   }
 
   /**
-   * Admin: Moderate a review
+   * Admin: Moderate a review with role authorization and audit trail (#1382).
    */
-  async moderateReview(id: string, status: ReviewStatus, moderatorNote?: string): Promise<Review> {
+  async moderateReview(
+    id: string,
+    status: ReviewStatus,
+    moderator: ReviewModeratorContext,
+    reason: string,
+  ): Promise<Review> {
+    const validated = assertCanModerateReview(moderator.actorId, moderator.role, reason);
     const reviewRepo = AppDataSource.getRepository(Review);
 
     const review = await reviewRepo.findOne({
@@ -362,14 +407,34 @@ export class ReviewService {
       throw new NotFoundError('Review not found');
     }
 
+    const moderatedAt = new Date().toISOString();
+    const auditEntry: ReviewModerationAuditEntry = {
+      actorId: validated.actorId,
+      role: validated.role,
+      status,
+      reason: validated.reason,
+      moderatedAt,
+    };
+
+    const existingHistory = Array.isArray(review.metadata?.moderationHistory)
+      ? (review.metadata.moderationHistory as ReviewModerationAuditEntry[])
+      : [];
+
     review.status = status;
-    if (moderatorNote) {
-      review.metadata = { ...review.metadata, moderatorNote };
-    }
+    review.metadata = {
+      ...review.metadata,
+      moderatedBy: validated.actorId,
+      moderatorRole: validated.role,
+      moderationReason: validated.reason,
+      moderatedAt,
+      moderationHistory: [...existingHistory, auditEntry],
+    };
 
     const saved = await reviewRepo.save(review);
 
-    logger.info(`Review ${saved.id} moderated to ${status}`);
+    logger.info(
+      `Review ${saved.id} moderated to ${status} by ${validated.actorId} (${validated.role}): ${validated.reason}`,
+    );
 
     return saved;
   }

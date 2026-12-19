@@ -1,7 +1,28 @@
 import { z } from 'zod';
+import { DEFAULT_TRACING_SAMPLER, TRACING_SAMPLERS } from './tracing-samplers';
+
+const isValidDatabaseUrl = (value: string): boolean => {
+  if (/^sqlite:/i.test(value)) return value.length > 'sqlite:'.length;
+
+  try {
+    const url = new URL(value);
+    return ['postgres:', 'postgresql:'].includes(url.protocol) && url.hostname.length > 0;
+  } catch {
+    return false;
+  }
+};
+
+const isValidRedisUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value);
+    return ['redis:', 'rediss:'].includes(url.protocol) && url.hostname.length > 0;
+  } catch {
+    return false;
+  }
+};
 
 export const configSchema = z.object({
-  port: z.number().default(3001),
+  port: z.number().int().min(1).max(65535).default(3001),
   environment: z.enum(['development', 'staging', 'production', 'test']).default('development'),
   corsOrigin: z.string().url().default('http://localhost:3000'),
   trustProxy: z.boolean().default(false),
@@ -15,17 +36,20 @@ export const configSchema = z.object({
   sorobanRpcUrl: z.string().url(),
 
   contracts: z.object({
-    booking: z.string().min(1, "Booking contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Booking contract ID must not be the placeholder DEFAULT_ID'),
-    airline: z.string().min(1, "Airline contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Airline contract ID must not be the placeholder DEFAULT_ID'),
-    refund: z.string().min(1, "Refund contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Refund contract ID must not be the placeholder DEFAULT_ID'),
-    loyalty: z.string().min(1, "Loyalty contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Loyalty contract ID must not be the placeholder DEFAULT_ID'),
-    governance: z.string().min(1, "Governance contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Governance contract ID must not be the placeholder DEFAULT_ID'),
-    token: z.string().min(1, "Token contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Token contract ID must not be the placeholder DEFAULT ID'),
-    flightRegistry: z.string().min(1, "Flight registry contract ID is required").refine(v => v !== 'DEFAULT_ID', 'Flight registry contract ID must not be the placeholder DEFAULT_ID'),
+    booking: z.string().min(1),
+    airline: z.string().min(1),
+    refund: z.string().min(1),
+    loyalty: z.string().min(1),
+    governance: z.string().min(1),
+    token: z.string().min(1),
+    flightRegistry: z.string().min(1),
   }),
 
-  databaseUrl: z.string().min(1, "Database URL is required"),
-  redisUrl: z.string().min(1, "Redis URL is required"),
+  databaseUrl: z.string().min(1, "Database URL is required").refine(
+    isValidDatabaseUrl,
+    'Must be a valid sqlite:, postgres://, or postgresql:// URL',
+  ),
+  redisUrl: z.string().refine(isValidRedisUrl, 'Must be a valid redis:// or rediss:// URL'),
   // Comma-separated host:port list (e.g. "localhost:7000,localhost:7001").
   // When set, cache clients connect in Redis Cluster mode instead of to the
   // single-node redisUrl (issue #335).
@@ -42,7 +66,7 @@ export const configSchema = z.object({
 
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   auditLogEnabled: z.boolean().default(false),
-  nonceExpirySeconds: z.number().default(300),
+  nonceExpirySeconds: z.number().int().positive().default(300),
 
   enableTracing: z.boolean().default(false),
   otelServiceName: z.string().min(1).default('traqora-backend'),
@@ -50,6 +74,8 @@ export const configSchema = z.object({
   otlpTraceUrl: z.string().url().default('http://localhost:4318/v1/traces'),
   otlpTraceHeaders: z.string().optional(),
   tracingSampleRate: z.number().min(0).max(1).default(1),
+  // Sampler strategy, keyed to the standard OTEL_TRACES_SAMPLER values.
+  tracingSampler: z.enum(TRACING_SAMPLERS).default(DEFAULT_TRACING_SAMPLER),
 
   sentryDsn: z.string().optional(),
   sentryTracesSampleRate: z.number().min(0).max(1).default(0.1),
@@ -80,6 +106,7 @@ export const configSchema = z.object({
   flightSearchCacheTtlSeconds: z.number().int().positive().default(300),
   flightRegistryCacheTtlSeconds: z.number().int().nonnegative().default(60),
   apiResponseCacheTtlSeconds: z.number().int().positive().default(60),
+  oracleRateCacheTtlSeconds: z.number().int().positive().default(60),
 
   sendgridApiKey: z.string().optional(),
   firebaseServiceAccount: z.string().optional(),
@@ -100,10 +127,15 @@ export const configSchema = z.object({
   stripeSecretKey: z.string().optional(),
   stripeWebhookSecret: z.string().optional(),
 
-  clientId: z.string().optional(),
-  clientSecret: z.string().optional(),
+  clientId: z.string().trim().min(1).optional(),
+  clientSecret: z.string().trim().min(1).optional(),
   baseUrl: z.string().url().optional(),
   timeout: z.number().int().positive().default(30000),
+  supplierDeadlineMs: z.number().int().positive().default(30000),
+  supplierMaxRetries: z.number().int().min(0).max(5).default(2),
+  supplierMaxConcurrent: z.number().int().positive().default(5),
+  supplierMaxQueue: z.number().int().min(0).default(50),
+  supplierMaxRequestsPerSecond: z.number().positive().default(10),
 
   frontendUrl: z.string().url().optional(),
   xlmUsdRate: z.number().positive().default(0.12),
@@ -112,6 +144,34 @@ export const configSchema = z.object({
 
   qualityScanCron: z.string().default('0 2 * * *'),
   archivalJobCron: z.string().default('0 3 * * *'),
+}).superRefine((config, context) => {
+  if (config.clientId && !config.clientSecret) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['clientSecret'],
+      message: 'is required when AMADEUS_CLIENT_ID is configured',
+    });
+  }
+  if (config.clientSecret && !config.clientId) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['clientId'],
+      message: 'is required when AMADEUS_CLIENT_SECRET is configured',
+    });
+  }
+  if (config.baseUrl) {
+    try {
+      if (new URL(config.baseUrl).protocol !== 'https:') {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['baseUrl'],
+          message: 'must use HTTPS',
+        });
+      }
+    } catch {
+      // The URL schema reports malformed values without echoing them.
+    }
+  }
 });
 
 export type Config = z.infer<typeof configSchema>;

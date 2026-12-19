@@ -1,4 +1,8 @@
-import { Keypair } from '@stellar/stellar-base';
+import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
+import crypto from 'crypto';
+import { getLogger } from './logger';
+
+const logger = getLogger({ component: 'wallet-signature-adapter' });
 
 /**
  * Interface for wallet-specific signature extraction logic.
@@ -13,14 +17,30 @@ export interface IWalletSignatureAdapter {
  * Strategy for wallets that return a signed XDR (Freighter, Rabet).
  */
 export class StandardXdrAdapter implements IWalletSignatureAdapter {
-    async verify(_xdr: string, _publicKey: string, _message?: string, _networkPassphrase?: string): Promise<boolean> {
-        // Note: In a real SEP-10 flow, we use Utils.verifyChallengeTxThreshold
-        // but the core logic relies on the Keypair verifying the transaction hash.
+    async verify(xdr: string, publicKey: string, message?: string, networkPassphrase?: string): Promise<boolean> {
         try {
-            // Logic to extract signature from the XDR decoration would go here
-            return true;
+            if (!message || !networkPassphrase) return false;
+
+            const transaction = TransactionBuilder.fromXDR(xdr, networkPassphrase);
+            const expectedMemoHash = crypto.createHash('sha256').update(message).digest();
+            const memoHash = transaction.memo.value;
+            if (
+                transaction.source !== publicKey ||
+                transaction.operations.length !== 0 ||
+                transaction.memo.type !== 'hash' ||
+                !Buffer.isBuffer(memoHash) ||
+                !memoHash.equals(expectedMemoHash)
+            ) {
+                return false;
+            }
+
+            const keypair = Keypair.fromPublicKey(publicKey);
+            const transactionHash = transaction.hash();
+            return transaction.signatures.some(({ signature }) =>
+                keypair.verify(transactionHash, signature),
+            );
         } catch (e) {
-            console.error('StandardXdrAdapter verification failed:', e);
+            logger.error('StandardXdrAdapter verification failed', { error: e });
             return false;
         }
     }
@@ -36,7 +56,7 @@ export class AlbedoAdapter implements IWalletSignatureAdapter {
             // Albedo signatures are typically base64 encoded
             return keypair.verify(Buffer.from(message), Buffer.from(signature, 'base64'));
         } catch (e) {
-            console.error('AlbedoAdapter verification failed:', e);
+            logger.error('AlbedoAdapter verification failed', { error: e });
             return false;
         }
     }

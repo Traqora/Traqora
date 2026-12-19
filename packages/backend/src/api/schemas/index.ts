@@ -2,25 +2,64 @@
 import { z } from 'zod';
 
 // Authentication schemas
+const walletAddressSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^G[A-Z2-7]{55}$/, 'Must be a valid Stellar public key');
+
 export const challengeSchema = z.object({
-  walletAddress: z.string().min(56).max(56).startsWith('G'),
+  walletAddress: walletAddressSchema,
 });
 
 export const verifySchema = z.object({
-  walletAddress: z.string().min(56).max(56).startsWith('G'),
-  signature: z.string().min(1),
+  walletAddress: walletAddressSchema,
+  signature: z.string().trim().min(1, 'Signature is required'),
   walletType: z.enum(['freighter', 'albedo', 'rabet']),
 });
 
 export const refreshSchema = z.object({
-  refreshToken: z.string().min(1),
+  refreshToken: z.string().trim().min(1, 'Refresh token is required'),
 });
 
-// Booking schemas
+export const verifyTwoFactorSchema = z.object({
+  walletAddress: walletAddressSchema,
+  token: z.string().trim().min(1, 'Token is required'),
+  isBackupCode: z.boolean().optional(),
+});
+
+export const verifyTwoFactorSchema = z.object({
+  walletAddress: z.string().min(56).max(56).startsWith('G'),
+  token: z.string().trim().min(1),
+  isBackupCode: z.boolean().optional(),
+});
+
+export const accountRecoverySchema = z.object({
+  walletAddress: z.string().min(56).max(56).startsWith('G'),
+  recoveryCode: z.string().trim().min(1),
+});
+
+export const V1_BOOKING_CONTRACT_VERSION = 'v1' as const;
+
+const iataNameRegex = /^[A-Za-z\s'\-]+$/;
+const iataNameField = (label: string) =>
+  z
+    .string()
+    .min(1, `${label} is required`)
+    .max(100, `${label} must be 100 characters or fewer`)
+    .trim()
+    .regex(iataNameRegex, `${label} may only contain letters, spaces, hyphens, and apostrophes`);
+
+// Booking schemas (v1)
 export const passengerSchema = z.object({
   email: z.string().email(),
-  firstName: z.string().min(1),
-  lastName: z.string().min(1),
+  firstName: iataNameField('First name'),
+  lastName: iataNameField('Last name'),
+  middleName: z.string().optional(),
+  title: z.string().optional(),
+  suffix: z.string().optional(),
+  dateOfBirth: z.string().optional(),
+  nationality: z.string().optional(),
   phone: z.string().min(4).optional(),
   sorobanAddress: z.string().min(1),
 });
@@ -28,6 +67,18 @@ export const passengerSchema = z.object({
 export const createBookingSchema = z.object({
   flightId: z.string().uuid(),
   passenger: passengerSchema,
+  offerRef: z.string().uuid().optional(),
+  repriceAccepted: z.boolean().optional(),
+});
+
+export const bookingIdParamSchema = z.object({
+  id: z.string().uuid(),
+});
+
+export const cancelBookingSchema = z.object({}).optional();
+
+export const upgradeBookingSchema = z.object({
+  targetClass: z.enum(['economy', 'premium_economy', 'business', 'first']),
 });
 
 // Refund schemas
@@ -56,46 +107,56 @@ export const submitOnchainSchema = z.object({
   signedXdr: z.string().min(1),
 });
 
-export const userPreferencesSchema = z.object({
-  emailEnabled: z.boolean(),
-  smsEnabled: z.boolean(),
-  pushEnabled: z.boolean(),
-});
+export const V1_BOOKING_API_CONTRACT = {
+  version: V1_BOOKING_CONTRACT_VERSION,
+  basePath: '/api/v1/bookings',
+  endpoints: {
+    create: {
+      method: 'POST',
+      path: '/api/v1/bookings',
+      auth: 'bearerAuth',
+      headers: ['Idempotency-Key'],
+      requestSchema: createBookingSchema,
+    },
+    read: {
+      method: 'GET',
+      path: '/api/v1/bookings/:id',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+    },
+    transactionStatus: {
+      method: 'GET',
+      path: '/api/v1/bookings/:id/transaction-status',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+    },
+    submitOnchain: {
+      method: 'POST',
+      path: '/api/v1/bookings/:id/submit-onchain',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+      requestSchema: submitOnchainSchema,
+    },
+    cancel: {
+      method: 'POST',
+      path: '/api/v1/bookings/:id/cancel',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+      requestSchema: cancelBookingSchema,
+    },
+    upgrade: {
+      method: 'POST',
+      path: '/api/v1/bookings/:id/upgrade',
+      auth: 'bearerAuth',
+      paramsSchema: bookingIdParamSchema,
+      requestSchema: upgradeBookingSchema,
+    },
+    stripeWebhook: {
+      method: 'POST',
+      path: '/api/v1/bookings/webhook/stripe',
+      auth: 'stripeSignature',
+    },
+  },
+} as const;
 
-export const travelPreferencesSchema = z.object({
-  seatPreference: z.enum(['aisle', 'window', 'middle']).optional(),
-  mealPreference: z.string().max(100).optional(),
-  preferredCabinClass: z.enum(['economy', 'premium_economy', 'business', 'first']).optional(),
-  frequentFlyerNumbers: z.record(z.string(), z.string()).optional(),
-});
 
-export const userProfileSchema = z
-  .object({
-    displayName: z.string().trim().min(1).max(80).nullable(),
-    bio: z.string().trim().max(500).nullable(),
-    avatarUrl: z.string().trim().url().max(2048).nullable(),
-    travelPreferences: travelPreferencesSchema.nullable(),
-  })
-  .partial()
-  .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided',
-  });
-
-export const createAirlineSchema = z.object({
-  airlineCode: z.string().min(2).max(10),
-  airlineName: z.string().min(1),
-  airlineSorobanAddress: z.string().min(1).optional(),
-});
-
-export const walletVerifySchema = z.object({
-  walletAddress: z.string().min(56).max(56).startsWith('G'),
-  walletType: z.enum(['freighter', 'albedo', 'rabet']),
-});
-
-export const loyaltyActionSchema = z.object({
-  points: z.number().int().min(1),
-});
-
-export const loyaltyTierSchema = z.object({
-  tier: z.enum(['bronze', 'silver', 'gold', 'platinum']),
-});

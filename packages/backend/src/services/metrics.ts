@@ -1,6 +1,5 @@
 import { Registry, Counter, Histogram, Gauge, collectDefaultMetrics } from 'prom-client';
 import { logger } from '../utils/logger';
-import { performanceMonitor } from '../monitoring/performance';
 
 // Create a Registry to register the metrics
 export const register = new Registry();
@@ -293,17 +292,6 @@ export const uptimeSeconds = new Gauge({
 });
 
 // ============================================================================
-// Rate Limiting Metrics (issue #371)
-// ============================================================================
-
-export const rateLimitDecisions = new Counter({
-  name: 'traqora_rate_limit_decisions_total',
-  help: 'Total number of rate limit decisions, labeled by outcome',
-  labelNames: ['endpoint', 'tier', 'outcome'],
-  registers: [register],
-});
-
-// ============================================================================
 // Helper Functions
 // ============================================================================
 
@@ -404,17 +392,14 @@ export const measureAsync = async <T>(
   operation: string,
   fn: () => Promise<T>
 ): Promise<T> => {
-  const start = Date.now();
   const endTimer = serviceOperationDuration.startTimer({ component, operation });
 
   try {
     const result = await fn();
     endTimer({ status: 'success' });
-    performanceMonitor.recordQuery(component, operation, 'success', (Date.now() - start) / 1000);
     return result;
   } catch (error) {
     endTimer({ status: 'error' });
-    performanceMonitor.recordQuery(component, operation, 'error', (Date.now() - start) / 1000);
     throw error;
   }
 };
@@ -428,55 +413,73 @@ export const recordCacheOperation = (
   const labels = { cache, operation, result };
   cacheOperationsTotal.inc(labels);
   cacheOperationDuration.observe(labels, durationSeconds);
-  performanceMonitor.recordCache(cache, result, durationSeconds);
 };
 
-/**
- * In-memory snapshot of rate-limit decisions, keyed by `${endpoint}:${tier}`.
- * The Prometheus counter above is the source of truth for scraping/alerting;
- * this snapshot exists so the admin dashboard (issue #371) can return a
- * structured JSON summary without parsing Prometheus text exposition format.
- */
-interface RateLimitSnapshotEntry {
-  endpoint: string;
-  tier: string;
-  allowed: number;
-  blocked: number;
-  lastBlockedAt: string | null;
-}
+// ============================================================================
+// SLO Metrics (issue #593)
+// ============================================================================
 
-const rateLimitSnapshots = new Map<string, RateLimitSnapshotEntry>();
+/** Latency targets in seconds. Keep in sync with monitoring/prometheus/slo-rules.yml. */
+export const SLO_TARGETS = {
+  search: 2,
+  booking: 300,
+  refund: 3600,
+} as const;
 
-export const recordRateLimitDecision = (
-  endpoint: string,
-  tier: string,
-  outcome: 'allowed' | 'blocked'
+export type SloOperation = keyof typeof SLO_TARGETS;
+
+export const sloEventsTotal = new Counter({
+  name: 'traqora_slo_events_total',
+  help: 'SLO events classified good or bad against the latency target',
+  labelNames: ['operation', 'result'],
+  registers: [register],
+});
+
+export const sloObservedLatency = new Histogram({
+  name: 'traqora_slo_observed_latency_seconds',
+  help: 'Observed latency of SLO-measured operations in seconds',
+  labelNames: ['operation'],
+  buckets: [0.1, 0.5, 1, 2, 5, 10, 30, 60, 300, 900, 3600, 7200],
+  registers: [register],
+});
+
+/** Records one SLO event. A failed operation is bad however fast it was. */
+export const recordSloLatency = (
+  operation: SloOperation,
+  durationSeconds: number,
+  succeeded = true
 ) => {
-  rateLimitDecisions.inc({ endpoint, tier, outcome });
-
-  const key = `${endpoint}:${tier}`;
-  const entry = rateLimitSnapshots.get(key) ?? {
-    endpoint,
-    tier,
-    allowed: 0,
-    blocked: 0,
-    lastBlockedAt: null,
-  };
-  if (outcome === 'allowed') {
-    entry.allowed += 1;
-  } else {
-    entry.blocked += 1;
-    entry.lastBlockedAt = new Date().toISOString();
-  }
-  rateLimitSnapshots.set(key, entry);
+  const good = succeeded && durationSeconds <= SLO_TARGETS[operation];
+  sloEventsTotal.inc({ operation, result: good ? 'good' : 'bad' });
+  sloObservedLatency.observe({ operation }, durationSeconds);
 };
 
-export const getRateLimitSnapshot = (): RateLimitSnapshotEntry[] =>
-  Array.from(rateLimitSnapshots.values());
+// ============================================================================
+// Flight supplier metrics (#1044, #1046)
+// ============================================================================
 
-/** Test hook: reset the in-memory snapshot between test cases. */
-export const __resetRateLimitSnapshot = () => {
-  rateLimitSnapshots.clear();
+export const supplierAttemptsTotal = new Counter({
+  name: 'traqora_supplier_attempts_total',
+  help: 'Calls sent to a flight supplier, including retries, by outcome',
+  labelNames: ['supplier', 'operation', 'outcome'],
+  registers: [register],
+});
+
+/** `outcome` is "success" or a SupplierErrorCode. */
+export const recordSupplierAttempt = (supplier: string, operation: string, outcome: string) => {
+  supplierAttemptsTotal.inc({ supplier, operation, outcome });
+};
+
+export const flightInventoryInconsistencies = new Counter({
+  name: 'traqora_flight_inventory_inconsistencies_total',
+  help: 'Inventory mismatches between the flight repository and the on-chain registry',
+  labelNames: ['kind'],
+  registers: [register],
+});
+
+/** `kind` is one of the FlightInventoryInconsistencyKind values. */
+export const recordFlightInventoryInconsistency = (kind: string) => {
+  flightInventoryInconsistencies.inc({ kind });
 };
 
 // Update uptime every 10 seconds

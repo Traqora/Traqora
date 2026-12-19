@@ -2,6 +2,41 @@ use integration_tests::{generate_actors, initialize_token, new_env, register_con
 use soroban_sdk::{testutils::Ledger, Symbol};
 
 #[test]
+fn test_payment_transaction_finality_validation() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let booking_id = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &1000000000,
+        &contracts.token.address,
+    );
+
+    // Attempt payment without minting/transferring tokens — should fail finality verification
+    let result = contracts.booking.try_pay_for_booking(&booking_id);
+    assert!(
+        result.is_err(),
+        "Payment without transferred funds should fail finality verification"
+    );
+
+    // Mint and transfer tokens for the normal path
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &1000000000);
+    contracts.booking.pay_for_booking(&booking_id);
+
+    let b = contracts.booking.get_booking(&booking_id).unwrap();
+    assert_eq!(b.status, Symbol::new(&env, "confirmed"));
+}
+
+#[test]
 fn test_payment_escrow_flow() {
     let env = new_env();
     let actors = generate_actors(&env);
@@ -31,6 +66,25 @@ fn test_payment_escrow_flow() {
         .token
         .mint(&actors.admin, &actors.passenger, &price);
     contracts.booking.pay_for_booking(&booking_id);
+
+    let booking = contracts.booking.get_booking(&booking_id).unwrap();
+    assert_eq!(booking.status, Symbol::new(&env, "confirmed"));
+    assert_eq!(booking.amount_escrowed, price);
+    assert_eq!(contracts.token.balance_of(&actors.passenger), 0);
+    assert_eq!(
+        contracts.token.balance_of(&contracts.booking.address),
+        price
+    );
+    assert_eq!(contracts.token.balance_of(&actors.airline), 0);
+
+    // 3. Release escrow to the airline after fulfillment.
+    contracts.booking.release_payment_to_airline(&booking_id);
+
+    let booking = contracts.booking.get_booking(&booking_id).unwrap();
+    assert_eq!(booking.status, Symbol::new(&env, "completed"));
+    assert_eq!(booking.amount_escrowed, 0);
+    assert_eq!(contracts.token.balance_of(&contracts.booking.address), 0);
+    assert_eq!(contracts.token.balance_of(&actors.airline), price);
 }
 
 #[test]
@@ -67,4 +121,165 @@ fn test_refund_flow() {
     let booking = contracts.booking.get_booking(&booking_id).unwrap();
     assert_eq!(booking.status, Symbol::new(&env, "refunded"));
     assert_eq!(booking.amount_escrowed, 0);
+
+    let audits = contracts.booking.get_audits();
+    assert_eq!(audits.len(), 2); // pay and refund
+    assert_eq!(audits.get(1).unwrap().booking_id, booking_id);
+    assert_eq!(audits.get(1).unwrap().actor, actors.passenger);
+    assert_eq!(
+        audits.get(1).unwrap().previous_status,
+        Symbol::new(&env, "confirmed")
+    );
+    assert_eq!(
+        audits.get(1).unwrap().new_status,
+        Symbol::new(&env, "refunded")
+    );
+}
+
+#[test]
+#[should_panic(expected = "Payment reference already used")]
+fn test_payment_replay_prevention_across_bookings() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let price = 100_0000000i128;
+
+    // Create two separate bookings
+    let booking_id_1 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    let _booking_id_2 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL124"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704153600,
+        &price,
+        &contracts.token.address,
+    );
+
+    // Mint enough tokens for both payments
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &(price * 2));
+
+    // Pay for first booking successfully
+    contracts.booking.pay_for_booking(&booking_id_1);
+
+    // Attempting to replay the exact same payment reference/call for booking 2 must panic
+    contracts.booking.pay_for_booking(&booking_id_1);
+}
+
+#[test]
+fn test_idempotent_booking_creation() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let price = 100_0000000i128;
+    let idempotency_key = Some(Symbol::new(&env, "idem_key_123"));
+
+    let booking_id_1 = contracts.booking.create_booking_idempotent(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+        &idempotency_key,
+    );
+
+    let booking_id_2 = contracts.booking.create_booking_idempotent(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+        &idempotency_key,
+    );
+
+    assert_eq!(booking_id_1, booking_id_2);
+
+    let booking_without_key_1 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    let booking_without_key_2 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    assert_ne!(booking_without_key_1, booking_without_key_2);
+}
+
+#[test]
+#[should_panic(expected = "Invalid booking price")]
+fn test_create_booking_atomic_validation_failure_zero_price() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    // Zero price should fail validation and leave no booking or partial records
+    contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL000"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &0,
+        &contracts.token.address,
+    );
+}
+
+#[test]
+#[should_panic(expected = "Invalid booking price")]
+fn test_create_booking_atomic_validation_failure_negative_price() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    // Negative price should fail validation atomically
+    contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL000"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &-100,
+        &contracts.token.address,
+    );
 }

@@ -6,10 +6,12 @@ import { performanceMonitor } from '../monitoring/performance';
 import { getConfig } from '../config';
 import { updateSystemHealth, updateUptimeMetric, uptimeSeconds } from '../services/metrics';
 import { logger } from '../utils/logger';
+import { AmadeusFlightDataProvider } from '../services/amadeus/amadeusFlightDataProvider';
 
 const router = Router();
 
 const CHECK_TIMEOUT_MS = 3000;
+const amadeusProvider = new AmadeusFlightDataProvider();
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout;
@@ -56,10 +58,42 @@ async function checkStellar(horizonUrl: string): Promise<{ healthy: boolean; err
   }
 }
 
+async function checkFlightSupplier() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
+  try {
+    return await withTimeout(amadeusProvider.healthCheck(controller.signal), CHECK_TIMEOUT_MS);
+  } catch {
+    return amadeusProvider.isConfigured()
+      ? { status: 'unreachable' as const, configured: true, reachable: false, authenticated: false }
+      : { status: 'not_configured' as const, configured: false, reachable: false, authenticated: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function summarizeServicesHealth(services: {
+  database: { healthy: boolean };
+  redis: { healthy: boolean };
+  stellar: { healthy: boolean };
+  flightSupplier?: unknown;
+}): { statusCode: number; overall: 'operational' | 'degraded' | 'down' } {
+  const core = [services.database, services.redis, services.stellar];
+  const allHealthy = core.every((service) => service.healthy);
+  const anyHealthy = core.some((service) => service.healthy);
+  return {
+    statusCode: allHealthy ? 200 : 503,
+    overall: allHealthy ? 'operational' : anyHealthy ? 'degraded' : 'down',
+  };
+}
+
 router.get('/', async (_req, res) => {
-  const db = AppDataSource.isInitialized ? 'ok' : 'unavailable';
-  const status = db === 'ok' ? 200 : 503;
-  res.status(status).json({ status: db === 'ok' ? 'ok' : 'degraded', db });
+  const database = await checkDatabase();
+  const status = database.healthy ? 200 : 503;
+  res.status(status).json({
+    status: database.healthy ? 'ok' : 'degraded',
+    db: database.healthy ? 'ok' : 'unavailable',
+  });
 });
 
 router.get('/performance', async (_req, res) => {
@@ -79,13 +113,19 @@ router.get('/performance', async (_req, res) => {
 router.get('/services', async (_req, res) => {
   const config = getConfig();
 
-  const [database, redis, stellar] =
+  const [database, redis, stellar, flightSupplier] =
     process.env.NODE_ENV === 'test'
-      ? [{ healthy: true }, { healthy: true }, { healthy: true }]
+      ? [
+          { healthy: true },
+          { healthy: true },
+          { healthy: true },
+          { status: 'not_configured' as const, configured: false, reachable: false, authenticated: false },
+        ]
       : await Promise.all([
           checkDatabase(),
           checkRedis(config.redisUrl),
           checkStellar(config.horizonUrl),
+          checkFlightSupplier(),
         ]);
 
   updateSystemHealth('database', database.healthy);
@@ -93,18 +133,24 @@ router.get('/services', async (_req, res) => {
   updateSystemHealth('stellar', stellar.healthy);
   updateUptimeMetric();
 
-  const services = { database, redis, stellar };
-  const allHealthy = Object.values(services).every((s) => s.healthy);
-  const anyHealthy = Object.values(services).some((s) => s.healthy);
-  const overall = allHealthy ? 'operational' : anyHealthy ? 'degraded' : 'down';
+  const services = { database, redis, stellar, flightSupplier };
+  const { statusCode, overall } = summarizeServicesHealth(services);
 
-  for (const [name, result] of Object.entries(services)) {
+  for (const [name, result] of Object.entries({ database, redis, stellar })) {
     if (!result.healthy) {
       logger.warn('Health check failed for service', { service: name, error: result.error });
     }
   }
+  if (flightSupplier.status !== 'healthy' && flightSupplier.status !== 'not_configured') {
+    logger.warn('Flight supplier health check failed', {
+      supplier: 'amadeus',
+      status: flightSupplier.status,
+      reachable: flightSupplier.reachable,
+      authenticated: flightSupplier.authenticated,
+    });
+  }
 
-  res.status(allHealthy ? 200 : 503).json({
+  res.status(statusCode).json({
     overall,
     uptimeSeconds: (await uptimeSeconds.get()).values[0]?.value ?? 0,
     services,

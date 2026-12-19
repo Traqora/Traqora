@@ -1,4 +1,18 @@
 #![no_std]
+use contract_events::{Action, Domain};
+use soroban_sdk::String;
+
+fn validate_passenger_name(name: &String) {
+    let len = name.len();
+    assert!(len > 0, "Passenger name cannot be empty");
+    let bytes = name.to_xdr();
+    for byte in bytes.iter() {
+        // Reject ASCII control characters (0x00 - 0x1F and 0x7F)
+        if byte < 0x20 || byte == 0x7F {
+            panic!("Passenger name contains invalid control characters");
+        }
+    }
+}
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, Symbol};
 
 #[contracttype]
@@ -42,6 +56,17 @@ impl FlightBookingContract {
         seat: Symbol,
         amount: i128,
     ) -> u64 {
+        let payment_auth_key = (
+            symbol_short!("pay_auth"),
+            passenger.clone(),
+            flight_id.clone(),
+            seat.clone(),
+            amount,
+        );
+        if env.storage().persistent().has(&payment_auth_key) {
+            panic!("Payment authorization already used");
+        }
+        env.storage().persistent().set(&payment_auth_key, &true);
         passenger.require_auth();
         assert!(amount > 0, "Invalid amount");
 
@@ -64,6 +89,7 @@ impl FlightBookingContract {
             created_at,
         };
 
+        // Ensure atomic persistence of booking record and seat reservation index
         env.storage()
             .persistent()
             .set(&DataKey::Booking(booking_id), &booking);
@@ -72,9 +98,18 @@ impl FlightBookingContract {
             .instance()
             .set(&DataKey::NextId, &(booking_id + 1));
 
-        env.events().publish(
-            (Symbol::new(&env, "BookingCreated"),),
-            (booking_id, created_at, flight_id, seat),
+        contract_events::emit(
+            &env,
+            Domain::Seat,
+            Action::Reserved,
+            (
+                passenger.clone(),
+                created_at,
+                booking_id,
+                flight_id,
+                seat,
+                amount,
+            ),
         );
 
         booking_id
@@ -88,5 +123,15 @@ impl FlightBookingContract {
 
     pub fn init_upgrade_owner(env: Env, owner: Address) {
         access::UpgradeTimelock::init_upgrade_owner(&env, &owner);
+    }
+
+    pub fn create_booking(
+        env: Env,
+        passenger: Address,
+        flight_id: Symbol,
+        seat: Symbol,
+        amount: i128,
+    ) -> u64 {
+        Self::reserve_seat(env, passenger, flight_id, seat, amount)
     }
 }

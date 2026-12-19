@@ -60,6 +60,34 @@ router.get(
 );
 
 /**
+ * GET /api/v1/ancillary/availability/:bookingId/:serviceCode
+ * Check if a specific ancillary service is currently available for a booking.
+ */
+router.get(
+  '/availability/:bookingId/:serviceCode',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const parsedBookingId = z.string().uuid().safeParse(req.params.bookingId);
+    if (!parsedBookingId.success) {
+      return res.status(400).json({ error: parsedBookingId.error.flatten() });
+    }
+    const serviceCode = String(req.params.serviceCode || '').trim();
+    if (!serviceCode) {
+      return res.status(400).json({ error: 'Service code is required' });
+    }
+
+    const result = await ancillaryService.checkAvailability(
+      parsedBookingId.data,
+      serviceCode,
+      req.user?.walletAddress ?? '',
+      req.query as Record<string, string | number | boolean>,
+    );
+
+    return res.json({ data: result });
+  }),
+);
+
+/**
  * POST /api/v1/ancillary/purchases
  * Purchase priority boarding, lounge access, extra legroom, or a fixed-price upgrade.
  */
@@ -69,7 +97,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const parsed = purchaseSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-    const purchase = await ancillaryService.purchase(parsed.data, req.user?.walletAddress);
+    const purchase = await ancillaryService.purchase(parsed.data, req.user?.walletAddress ?? '');
     return res.status(201).json({ data: purchase });
   }),
 );
@@ -84,7 +112,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const parsed = upgradeBidSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-    const bid = await ancillaryService.placeUpgradeBid(parsed.data, req.user?.walletAddress);
+    const bid = await ancillaryService.placeUpgradeBid(parsed.data, req.user?.walletAddress ?? '');
     return res.status(201).json({ data: bid });
   }),
 );
@@ -131,7 +159,7 @@ router.get(
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
     const recommendations = await ancillaryService.recommendations(
       parsed.data,
-      req.user?.walletAddress,
+      req.user?.walletAddress ?? '',
     );
     return res.json({ data: recommendations });
   }),

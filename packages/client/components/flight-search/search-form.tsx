@@ -1,24 +1,30 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Card, CardContent } from "@/components/ui/card"
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
-import { MapPin, Calendar, Users, Search, ArrowUpDown, Plane } from "lucide-react"
+import { apiClient, type Airport } from "@/lib/api"
+import { useDebounce } from "@/hooks/use-debounce"
+import { ArrowUpDown, Calendar, Loader2, MapPin, Plane, Repeat, Search, Users } from "lucide-react"
 
 const searchFormSchema = z.object({
-  from: z.string().min(3, "Origin is required").max(3, "Use 3-letter airport code"),
-  to: z.string().min(3, "Destination is required").max(3, "Use 3-letter airport code"),
+  tripType: z.enum(["roundtrip", "oneway"]),
+  from: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a valid origin airport"),
+  to: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a valid destination airport"),
   departure: z.string().min(1, "Departure date is required"),
   return: z.string().optional(),
   passengers: z.string().min(1, "Number of passengers is required"),
   class: z.enum(["economy", "premium_economy", "business", "first"]),
+}).superRefine(({ from, to }, ctx) => {
+  if (from && to && from === to) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "Choose a different destination airport" })
+  }
 })
 
 export type SearchFormData = z.infer<typeof searchFormSchema>
@@ -29,24 +35,20 @@ interface SearchFormProps {
   initialValues?: Partial<SearchFormData>
 }
 
-const popularAirports = [
-  { code: "JFK", city: "New York", name: "John F. Kennedy International" },
-  { code: "LAX", city: "Los Angeles", name: "Los Angeles International" },
-  { code: "ORD", city: "Chicago", name: "O'Hare International" },
-  { code: "MIA", city: "Miami", name: "Miami International" },
-  { code: "SFO", city: "San Francisco", name: "San Francisco International" },
-  { code: "LAS", city: "Las Vegas", name: "McCarran International" },
-  { code: "SEA", city: "Seattle", name: "Seattle-Tacoma International" },
-  { code: "DEN", city: "Denver", name: "Denver International" },
-]
-
 export function SearchForm({ onSearch, isLoading = false, initialValues }: SearchFormProps) {
   const [showFromSuggestions, setShowFromSuggestions] = useState(false)
   const [showToSuggestions, setShowToSuggestions] = useState(false)
+  
+  const [fromSuggestions, setFromSuggestions] = useState<Airport[]>([])
+  const [toSuggestions, setToSuggestions] = useState<Airport[]>([])
+  const [isFromLoading, setIsFromLoading] = useState(false)
+  const [isToLoading, setIsToLoading] = useState(false)
+
 
   const form = useForm<SearchFormData>({
     resolver: zodResolver(searchFormSchema),
     defaultValues: {
+      tripType: initialValues?.tripType || "roundtrip",
       from: initialValues?.from || "",
       to: initialValues?.to || "",
       departure: initialValues?.departure || "",
@@ -56,19 +58,89 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
     },
   })
 
-  const handleSubmit = (data: SearchFormData) => {
-    onSearch(data)
+  const fromValue = form.watch("from")
+  const toValue = form.watch("to")
+  const debouncedFrom = useDebounce(fromValue, 300)
+  const debouncedTo = useDebounce(toValue, 300)
+
+  useEffect(() => {
+    if (!debouncedFrom || debouncedFrom.length < 1) {
+      setFromSuggestions([])
+      setIsFromLoading(false)
+      return
+    }
+    setIsFromLoading(true)
+    let active = true
+    apiClient.searchAirports(debouncedFrom).then(res => {
+      if (!active) return
+      setFromSuggestions(res.success ? res.data : [])
+      setIsFromLoading(false)
+    }).catch(() => {
+      if (!active) return
+      setFromSuggestions([])
+      setIsFromLoading(false)
+    })
+    return () => { active = false }
+  }, [debouncedFrom])
+
+  useEffect(() => {
+    if (!debouncedTo || debouncedTo.length < 1) {
+      setToSuggestions([])
+      setIsToLoading(false)
+      return
+    }
+    setIsToLoading(true)
+    let active = true
+    apiClient.searchAirports(debouncedTo).then(res => {
+      if (!active) return
+      setToSuggestions(res.success ? res.data : [])
+      setIsToLoading(false)
+    }).catch(() => {
+      if (!active) return
+      setToSuggestions([])
+      setIsToLoading(false)
+    })
+    return () => { active = false }
+  }, [debouncedTo])
+
+  const handleSubmit = async (data: SearchFormData) => {
+    const [originResult, destinationResult] = await Promise.all([
+      apiClient.searchAirports(data.from),
+      apiClient.searchAirports(data.to),
+    ])
+    const origin = originResult.success
+      ? originResult.data.find((airport) => airport.code.toUpperCase() === data.from)
+      : undefined
+    const destination = destinationResult.success
+      ? destinationResult.data.find((airport) => airport.code.toUpperCase() === data.to)
+      : undefined
+
+    if (!origin) {
+      form.setError("from", {
+        type: "validate",
+        message: originResult.success ? "Choose an origin from the airport suggestions" : "Could not verify the origin airport. Try again.",
+      })
+    }
+    if (!destination) {
+      form.setError("to", {
+        type: "validate",
+        message: destinationResult.success ? "Choose a destination from the airport suggestions" : "Could not verify the destination airport. Try again.",
+      })
+    }
+    if (!origin || !destination) return
+
+    onSearch({ ...data, from: origin.code, to: destination.code })
   }
 
   const swapLocations = () => {
     const fromValue = form.getValues("from")
     const toValue = form.getValues("to")
-    form.setValue("from", toValue)
-    form.setValue("to", fromValue)
+    form.setValue("from", toValue, { shouldValidate: true })
+    form.setValue("to", fromValue, { shouldValidate: true })
   }
 
   const selectAirport = (code: string, field: "from" | "to") => {
-    form.setValue(field, code)
+    form.setValue(field, code, { shouldValidate: true, shouldDirty: true })
     if (field === "from") {
       setShowFromSuggestions(false)
     } else {
@@ -87,6 +159,46 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
       <CardContent className="p-6">
         <Form {...form}>
           <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
+            {/* Trip Type Selector */}
+            <div className="flex gap-2 mb-4">
+              <FormField
+                control={form.control}
+                name="tripType"
+                render={({ field }) => (
+                  <FormItem className="flex-1">
+                    <FormControl>
+                      <div className="flex gap-2 p-1 bg-muted rounded-lg">
+                        <button
+                          type="button"
+                          className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-all ${
+                            field.value === "roundtrip"
+                              ? "bg-background shadow-sm"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                          onClick={() => form.setValue("tripType", "roundtrip")}
+                        >
+                          <Repeat className="h-4 w-4" />
+                          Round Trip
+                        </button>
+                        <button
+                          type="button"
+                          className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-all ${
+                            field.value === "oneway"
+                              ? "bg-background shadow-sm"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                          onClick={() => form.setValue("tripType", "oneway")}
+                        >
+                          <Plane className="h-4 w-4" />
+                          One Way
+                        </button>
+                      </div>
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end">
               {/* From Field */}
               <FormField
@@ -105,6 +217,9 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           className="pl-10 uppercase"
                           maxLength={3}
                           aria-label="Origin Airport Code"
+                          aria-autocomplete="list"
+                          aria-expanded={showFromSuggestions}
+                          aria-controls="from-airport-suggestions"
                           onFocus={() => setShowFromSuggestions(true)}
                           onBlur={() => setTimeout(() => setShowFromSuggestions(false), 200)}
                           onChange={(e) => {
@@ -112,23 +227,32 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           }}
                         />
                         {showFromSuggestions && (
-                          <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
-                            {popularAirports
-                              .filter(airport => 
-                                airport.code.includes(field.value) || 
-                                airport.city.toLowerCase().includes(field.value.toLowerCase())
-                              )
-                              .map((airport) => (
+                          <div id="from-airport-suggestions" role="listbox" className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
+                            {isFromLoading ? (
+                              <div role="status" className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center">
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                Loading suggestions...
+                              </div>
+                            ) : fromSuggestions.length > 0 ? (
+                              fromSuggestions.map((airport) => (
                                 <button
                                   key={airport.code}
                                   type="button"
                                   className="w-full px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground text-sm"
-                                  onClick={() => selectAirport(airport.code, "from")}
+                                  onMouseDown={(e) => {
+                                    e.preventDefault()
+                                    selectAirport(airport.code, "from")
+                                  }}
                                 >
                                   <div className="font-medium">{airport.code} - {airport.city}</div>
                                   <div className="text-xs text-muted-foreground">{airport.name}</div>
                                 </button>
-                              ))}
+                              ))
+                            ) : field.value ? (
+                              <div role="status" className="p-4 text-center text-sm text-muted-foreground">
+                                No airports found.
+                              </div>
+                            ) : null}
                           </div>
                         )}
                       </div>
@@ -155,6 +279,9 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           className="pl-10 uppercase"
                           maxLength={3}
                           aria-label="Destination Airport Code"
+                          aria-autocomplete="list"
+                          aria-expanded={showToSuggestions}
+                          aria-controls="to-airport-suggestions"
                           onFocus={() => setShowToSuggestions(true)}
                           onBlur={() => setTimeout(() => setShowToSuggestions(false), 200)}
                           onChange={(e) => {
@@ -172,23 +299,32 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           <ArrowUpDown className="h-4 w-4" />
                         </Button>
                         {showToSuggestions && (
-                          <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
-                            {popularAirports
-                              .filter(airport => 
-                                airport.code.includes(field.value) || 
-                                airport.city.toLowerCase().includes(field.value.toLowerCase())
-                              )
-                              .map((airport) => (
+                          <div id="to-airport-suggestions" role="listbox" className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
+                            {isToLoading ? (
+                              <div role="status" className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center">
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                Loading suggestions...
+                              </div>
+                            ) : toSuggestions.length > 0 ? (
+                              toSuggestions.map((airport) => (
                                 <button
                                   key={airport.code}
                                   type="button"
                                   className="w-full px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground text-sm"
-                                  onClick={() => selectAirport(airport.code, "to")}
+                                  onMouseDown={(e) => {
+                                    e.preventDefault()
+                                    selectAirport(airport.code, "to")
+                                  }}
                                 >
                                   <div className="font-medium">{airport.code} - {airport.city}</div>
                                   <div className="text-xs text-muted-foreground">{airport.name}</div>
                                 </button>
-                              ))}
+                              ))
+                            ) : field.value ? (
+                              <div role="status" className="p-4 text-center text-sm text-muted-foreground">
+                                No airports found.
+                              </div>
+                            ) : null}
                           </div>
                         )}
                       </div>
@@ -223,30 +359,32 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                 )}
               />
 
-              {/* Return Date */}
-              <FormField
-                control={form.control}
-                name="return"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-sm font-medium">Return (Optional)</FormLabel>
-                    <FormControl>
-                      <div className="relative">
-                        <Calendar className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                        <Input
-                          {...field}
-                          type="date"
-                          id="return-date"
-                          min={form.watch("departure") || getTomorrowDate()}
-                          className="pl-10"
-                          aria-label="Return Date (Optional)"
-                        />
-                      </div>
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              {/* Return Date - Only show for roundtrip */}
+              {form.watch("tripType") === "roundtrip" && (
+                <FormField
+                  control={form.control}
+                  name="return"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-sm font-medium">Return</FormLabel>
+                      <FormControl>
+                        <div className="relative">
+                          <Calendar className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                          <Input
+                            {...field}
+                            type="date"
+                            id="return-date"
+                            min={form.watch("departure") || getTomorrowDate()}
+                            className="pl-10"
+                            aria-label="Return Date"
+                          />
+                        </div>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
 
               {/* Passengers */}
               <FormField
@@ -284,13 +422,15 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                 type="submit" 
                 size="lg" 
                 className="h-12 w-full sm:w-auto" 
-                disabled={isLoading}
+                disabled={isLoading || form.formState.isSubmitting}
               >
                 {isLoading ? (
                   <>
                     <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary-foreground mr-2"></div>
                     Searching...
                   </>
+                ) : form.formState.isSubmitting ? (
+                  <>Checking airports...</>
                 ) : (
                   <>
                     <Search className="h-4 w-4 mr-2" />

@@ -10,6 +10,10 @@ This setup provides a complete local development environment for Traqora using D
 - **Backend API**: Node.js Express server with hot-reload.
 - **Frontend Client**: Next.js application with hot-reload.
 
+The minimum local backend stack is PostgreSQL, Redis, and Stellar Quickstart. The frontend client is optional when working only on the API. Redis Cluster is also optional and starts only with `docker compose --profile cluster up`.
+
+Use the root [`env.example`](./env.example) for development. The [`env.production.example`](./env.production.example) is a placeholder-only deployment shape and is not a ready-to-run secrets file.
+
 ## Prerequisites
 
 - [Docker](https://www.docker.com/products/docker-desktop/)
@@ -24,19 +28,28 @@ This setup provides a complete local development environment for Traqora using D
    ```
 
 2. **Set up environment variables**:
-   The `docker-compose.yml` already contains default environment variables for local development. If you need to customize them, you can create a `.env` file in the root directory.
+   Copy `env.example` to `.env` when you need to customize the local configuration. Defaults in `docker-compose.yml` are development-only and must not be used for deployment.
 
 3. **Start the services**:
    ```bash
-   docker-compose up -d
+   docker compose up -d
    ```
-   This will build the images and start all containers in the background.
+   This builds images and starts services in dependency order: PostgreSQL and Redis, Stellar Quickstart, backend, then client. The backend waits for healthy database, cache, and Stellar checks.
+
+   To run only backend dependencies, use `docker compose up -d db redis stellar`, then start the backend from the repository root with `npm run dev --workspace=packages/backend`.
 
 4. **Verify the setup**:
    - Backend API: [http://localhost:3001/health](http://localhost:3001/health)
    - Frontend Client: [http://localhost:3000](http://localhost:3000)
    - Stellar Horizon: [http://localhost:8000](http://localhost:8000)
    - Stellar Soroban RPC: [http://localhost:8000/soroban/rpc](http://localhost:8000/soroban/rpc)
+
+## Smoke Test
+
+Verify the stack is healthy end to end:
+```bash
+bash scripts/health-check.sh
+```
 
 ## Development
 
@@ -49,11 +62,7 @@ Both the backend and frontend are configured with volume mounts, which means any
 
 ### Database Management
 
-The PostgreSQL database data is persisted in a Docker volume named `postgres_data`. To reset the database, you can run:
-```bash
-docker-compose down -v
-docker-compose up -d
-```
+The PostgreSQL database persists in the `postgres_data` volume. Use the safe restart, migration recovery, and destructive reset steps in [Local Reset and Recovery](./docs/operations/LOCAL_RESET_RECOVERY.md). The destructive volume reset is only for local development and permanently deletes local database state.
 
 ### Logs
 
@@ -83,4 +92,5 @@ docker-compose down
 
 - **Stellar Node**: The `stellar/quickstart` image is used in `--local` mode. This provides a clean slate for development.
 - **Health Checks**: Containers have health checks to ensure dependencies (like DB and Redis) are ready before the backend starts.
+- **One-command local check**: Run `npm run check:local` from the repository root to check Node/npm, installed workspace dependencies, required configuration, and Compose syntax. It reports environment variable names only, never their values.
 - **Multi-stage Builds**: Dockerfiles use multi-stage builds to optimize for both development and production (though production builds require additional configuration for CI/CD).

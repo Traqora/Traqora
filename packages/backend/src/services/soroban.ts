@@ -85,9 +85,15 @@ export const buildBatchBookingActionUnsignedXdr = async (params: {
     throw new Error(`Simulation failed: ${(simulated as any).error || 'Unknown error'}`);
   } catch (error: any) {
     logger.error('Error building batch Soroban transaction', { error: error.message, params });
-    const payload = JSON.stringify({ contract: config.contracts.booking || 'mock', ...params });
-    const xdr = Buffer.from(payload, 'utf8').toString('base64');
-    return { xdr, networkPassphrase: getNetworkPassphrase() };
+    if (isTransientError(error)) {
+      throw new AppError('Stellar RPC is temporarily unavailable', {
+        statusCode: 503,
+        code: 'STELLAR_RPC_UNAVAILABLE',
+        retryable: true,
+        context: { operation: 'build_batch_booking_action' },
+      });
+    }
+    throw error;
   }
 };
 
@@ -212,10 +218,15 @@ export const buildCreateBookingUnsignedXdr = async (params: {
     }
   } catch (error: any) {
     logger.error('Error building Soroban transaction', { error: error.message, params });
-    // Fallback to mock XDR for development
-    const payload = JSON.stringify({ contract: config.contracts.booking || 'mock', ...params });
-    const xdr = Buffer.from(payload, 'utf8').toString('base64');
-    return { xdr, networkPassphrase: getNetworkPassphrase() };
+    if (isTransientError(error)) {
+      throw new AppError('Stellar RPC is temporarily unavailable', {
+        statusCode: 503,
+        code: 'STELLAR_RPC_UNAVAILABLE',
+        retryable: true,
+        context: { operation: 'build_create_booking' },
+      });
+    }
+    throw error;
   }
 };
 
@@ -304,6 +315,14 @@ export const signAndSubmitCreateBooking = async (params: {
     };
   } catch (error: any) {
     logger.error('Error in signAndSubmitCreateBooking', { error: error.message });
+    if (isTransientError(error)) {
+      throw new AppError('Stellar RPC is temporarily unavailable', {
+        statusCode: 503,
+        code: 'STELLAR_RPC_UNAVAILABLE',
+        retryable: true,
+        context: { operation: 'sign_and_submit_create_booking' },
+      });
+    }
     throw error;
   }
 };
@@ -342,9 +361,15 @@ export const submitSignedSorobanXdr = async (signedXdr: string): Promise<{ txHas
     }
   } catch (error: any) {
     logger.error('Error submitting Soroban transaction', { error: error.message });
-    // Fallback for development
-    const txHash = '0x' + Buffer.from(signedXdr, 'utf8').toString('hex').slice(0, 64);
-    return { txHash };
+    if (isTransientError(error)) {
+      throw new AppError('Stellar RPC is temporarily unavailable', {
+        statusCode: 503,
+        code: 'STELLAR_RPC_UNAVAILABLE',
+        retryable: true,
+        context: { operation: 'submit_signed_transaction' },
+      });
+    }
+    throw error;
   }
 };
 
@@ -391,7 +416,10 @@ export const getTransactionStatus = async (txHash: string): Promise<TransactionS
     }
   } catch (error: any) {
     logger.error('Error getting transaction status', { error: error.message, txHash });
-    if (error instanceof AppError && error.code === 'CIRCUIT_OPEN') {
+    if (
+      (error instanceof AppError && error.code === 'CIRCUIT_OPEN') ||
+      isTransientError(error)
+    ) {
       return {
         status: 'pending',
         txHash,
@@ -452,3 +480,134 @@ export const generateTransactionReceiptPdf = async (data: TransactionReceiptData
     doc.end();
   });
 };
+
+export interface CheckoutSimulationResult {
+  status: 'success' | 'failed';
+  success: boolean;
+  minResourceFeeStroops: number | null;
+  latestLedger: number | null;
+  instructions: number | null;
+  memoryBytes: number | null;
+  actionableError: {
+    code:
+      | 'INVALID_XDR'
+      | 'INSUFFICIENT_BALANCE'
+      | 'UNAUTHORIZED_SIGNER'
+      | 'BAD_SEQUENCE'
+      | 'CONTRACT_ERROR'
+      | 'RPC_UNAVAILABLE';
+    message: string;
+    retryable: boolean;
+  } | null;
+}
+
+/**
+ * Translate raw Soroban simulation failures into safe, actionable checkout errors (#1125).
+ */
+export function classifySimulationError(rawError: unknown): NonNullable<CheckoutSimulationResult['actionableError']> {
+  const text = String(rawError ?? '').toLowerCase();
+  if (text.includes('insufficient') || text.includes('balance') || text.includes('underfunded')) {
+    return {
+      code: 'INSUFFICIENT_BALANCE',
+      message: 'Wallet balance is insufficient to cover the booking amount and network fees.',
+      retryable: false,
+    };
+  }
+  if (text.includes('unauthorized') || text.includes('auth') || text.includes('invalid signature')) {
+    return {
+      code: 'UNAUTHORIZED_SIGNER',
+      message: 'Connected wallet is not authorized for this booking operation.',
+      retryable: false,
+    };
+  }
+  if (text.includes('bad_seq') || text.includes('sequence')) {
+    return {
+      code: 'BAD_SEQUENCE',
+      message: 'Account sequence number is stale. Refresh checkout to rebuild the transaction.',
+      retryable: true,
+    };
+  }
+  return {
+    code: 'CONTRACT_ERROR',
+    message: 'Contract simulation rejected the checkout invocation. Review your booking details and retry.',
+    retryable: false,
+  };
+}
+
+/**
+ * Simulate a checkout contract invocation prior to wallet signing and return
+ * structured resource estimates or actionable failure guidance (#1125).
+ */
+export async function simulateCheckoutContractInvocation(params: {
+  unsignedXdr: string;
+  networkPassphrase?: string;
+  simulateFn?: (tx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction) => Promise<any>;
+}): Promise<CheckoutSimulationResult> {
+  const networkPassphrase = params.networkPassphrase ?? getNetworkPassphrase();
+  let parsedTx: StellarSdk.Transaction | StellarSdk.FeeBumpTransaction;
+  try {
+    parsedTx = StellarSdk.TransactionBuilder.fromXDR(params.unsignedXdr, networkPassphrase);
+  } catch {
+    return {
+      status: 'failed',
+      success: false,
+      minResourceFeeStroops: null,
+      latestLedger: null,
+      instructions: null,
+      memoryBytes: null,
+      actionableError: {
+        code: 'INVALID_XDR',
+        message: 'Checkout transaction envelope is invalid. Please refresh and try again.',
+        retryable: true,
+      },
+    };
+  }
+
+  try {
+    const simulated = params.simulateFn
+      ? await params.simulateFn(parsedTx)
+      : await executeSorobanOperation(
+          'soroban_simulate_checkout',
+          () => getSorobanServer().simulateTransaction(parsedTx),
+          { operation: 'checkout_simulation' },
+        );
+
+    if (simulated && !simulated.error && (simulated.minResourceFee !== undefined || simulated.results !== undefined)) {
+      return {
+        status: 'success',
+        success: true,
+        minResourceFeeStroops: simulated.minResourceFee != null ? Number(simulated.minResourceFee) : null,
+        latestLedger: simulated.latestLedger != null ? Number(simulated.latestLedger) : null,
+        instructions: simulated.cost?.cpuIns != null ? Number(simulated.cost.cpuIns) : null,
+        memoryBytes: simulated.cost?.memBytes != null ? Number(simulated.cost.memBytes) : null,
+        actionableError: null,
+      };
+    }
+
+    return {
+      status: 'failed',
+      success: false,
+      minResourceFeeStroops: null,
+      latestLedger: simulated?.latestLedger != null ? Number(simulated.latestLedger) : null,
+      instructions: null,
+      memoryBytes: null,
+      actionableError: classifySimulationError(simulated?.error ?? 'Simulation failed'),
+    };
+  } catch (error: any) {
+    return {
+      status: 'failed',
+      success: false,
+      minResourceFeeStroops: null,
+      latestLedger: null,
+      instructions: null,
+      memoryBytes: null,
+      actionableError: isTransientError(error)
+        ? {
+            code: 'RPC_UNAVAILABLE',
+            message: 'Stellar RPC is temporarily unavailable. Retry simulation in a moment.',
+            retryable: true,
+          }
+        : classifySimulationError(error?.message ?? error),
+    };
+  }
+}

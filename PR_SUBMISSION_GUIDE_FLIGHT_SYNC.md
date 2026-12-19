@@ -2,7 +2,7 @@
 
 ## Summary
 
-This pull request implements a comprehensive **Flight Data Synchronization Service** for the Traqora platform. The service provides real-time and scheduled synchronization of flight data from multiple sources (Amadeus API, airline-specific adapters) with intelligent conflict resolution and high reliability through circuit breaker patterns and caching.
+This pull request introduces a comprehensive **Flight Data Synchronization Service** for the Traqora platform. It supports real-time and scheduled flight data synchronization from multiple sources, including the Amadeus API and airline-specific adapters, with intelligent conflict resolution, circuit breaker patterns, and caching to ensure high reliability.
 
 ## What's Included
 
