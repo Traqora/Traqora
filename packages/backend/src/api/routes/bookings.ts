@@ -195,6 +195,8 @@ router.post(
         data: booking,
       });
     } catch (error: any) {
+      // Log the internal error details server-side only; never expose supplier
+      // messages to the API caller.
       logger.error("Booking creation failed", { error: error.message });
       
       if (error instanceof AppError) {
