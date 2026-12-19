@@ -10,6 +10,22 @@ const { checkComposeProdParity } = require('../check-compose-prod-parity');
 const ROOT = path.join(__dirname, '..', '..');
 
 describe('compose prod parity', () => {
+  it('gates the local backend on healthy database and cache dependencies', () => {
+    const text = fs.readFileSync(path.join(ROOT, 'docker-compose.yml'), 'utf8');
+    const serviceBlock = (name) => {
+      const start = text.search(new RegExp(`^  ${name}:`, 'm'));
+      assert.notEqual(start, -1, `missing ${name} service`);
+      const rest = text.slice(start + 1);
+      const next = rest.search(/^  [A-Za-z0-9_-]+:/m);
+      return text.slice(start, next === -1 ? undefined : start + 1 + next);
+    };
+
+    for (const name of ['db', 'redis']) {
+      assert.match(serviceBlock(name), /healthcheck:/);
+      assert.match(serviceBlock('backend'), new RegExp(`${name}:\\s*\\n\\s+condition: service_healthy`));
+    }
+  });
+
   it('accepts docker-compose.prod.yml', () => {
     const result = checkComposeProdParity(path.join(ROOT, 'docker-compose.prod.yml'));
     assert.equal(result.ok, true, result.errors.join('; '));

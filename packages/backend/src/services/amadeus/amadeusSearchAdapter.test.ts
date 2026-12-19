@@ -103,6 +103,7 @@ describe("Amadeus search adapter (#1042)", () => {
       expect.objectContaining({
         id: "amadeus-AA100-2026-11-15T10:00:00",
         departure_time: "2026-11-15T15:00:00.000Z",
+        arrival_time: "2026-11-15T22:00:00.000Z",
         date: "2026-11-15",
         airline: "AA",
         operatingCarrier: "BA",

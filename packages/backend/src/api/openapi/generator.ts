@@ -436,6 +436,66 @@ const openApiDocument = generateOpenApiDocument({
         },
       },
     },
+    '/api/v1/flights/search/round-trip': {
+      post: {
+        operationId: 'searchRoundTripFlights',
+        summary: 'Search round-trip flights',
+        description:
+          'Returns independently paginated outbound and inbound results. Each leg is capped by page_size (1-100); use outbound_cursor and inbound_cursor independently. returnDate must be a valid calendar date later than date.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['date', 'returnDate', 'passengers'],
+                properties: {
+                  from: { type: 'string' },
+                  to: { type: 'string' },
+                  origin: { type: 'string' },
+                  destination: { type: 'string' },
+                  date: { type: 'string', format: 'date' },
+                  returnDate: { type: 'string', format: 'date' },
+                  passengers: { type: 'integer', minimum: 1, maximum: 9 },
+                  class: { type: 'string', enum: ['economy', 'premium_economy', 'business', 'first'] },
+                  price_min: { type: 'integer', minimum: 0 },
+                  price_max: { type: 'integer', minimum: 0 },
+                  airlines: { type: 'array', items: { type: 'string' } },
+                  stops: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 2 } },
+                  duration_max: { type: 'integer', minimum: 30, maximum: 2000 },
+                  sort: { type: 'string', enum: ['price', 'duration', 'departure_time', 'rating'] },
+                  sort_order: { type: 'string', enum: ['asc', 'desc'] },
+                  page_size: { type: 'integer', minimum: 1, maximum: 100 },
+                  currency: { type: 'string', minLength: 3, maxLength: 3 },
+                  tripType: { type: 'string', enum: ['round_trip'] },
+                  outbound_cursor: { type: 'string' },
+                  inbound_cursor: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Outbound and inbound search results, each with its own pagination metadata',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['outbound', 'inbound'],
+                  properties: {
+                    outbound: { type: 'object', properties: { data: { type: 'array', items: { type: 'object' } }, pagination: { type: 'object' } } },
+                    inbound: { type: 'object', properties: { data: { type: 'array', items: { type: 'object' } }, pagination: { type: 'object' } } },
+                  },
+                },
+              },
+            },
+          },
+          '400': { description: 'Invalid date, route, filters, or per-leg page size' },
+          '429': { description: 'Rate limit exceeded' },
+        },
+      },
+    },
     '/api/v1/flights/search/jobs': {
       post: {
         operationId: 'createFlightSearchJob',

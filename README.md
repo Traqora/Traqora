@@ -1,5 +1,10 @@
 # Traqora – Decentralized Travel Booking on Stellar
 //WIP
+
+The v1 product boundaries, traveler/operator roles, and supported booking
+journey are documented in [V1 Product Scope](docs/V1_PRODUCT_SCOPE.md) and the
+[V1 Booking State Machine](docs/V1_BOOKING_STATE_MACHINE.md).
+
 Traqora is a decentralized travel booking platform that allows users to book flights directly using blockchain technology on the Stellar ecosystem.
 
 ## What is Traqora?
@@ -196,6 +201,8 @@ Open these files and configure the environment variables as needed. Refer to the
 
 For a single table of every variable with its type, default and description, see the [Environment Variable Reference](./docs/ENV_REFERENCE.md). It is generated from the `env.example` files. See [packages/backend/docs/ENV_DOCS.md](./packages/backend/docs/ENV_DOCS.md) for how to add a variable.
 
+`env.example` contains local development defaults. [`env.production.example`](./env.production.example) shows production endpoints and required variable names with deliberately invalid placeholders; inject real secrets through the deployment secret manager. The v1 wallet/email identity boundary is documented in [Identity and Accounts](./docs/IDENTITY_AND_ACCOUNTS.md).
+
 ### Step 3: Install Dependencies
 
 From the repository root, install the locked dependencies for the entire monorepo:
@@ -207,6 +214,8 @@ Run the local environment check to verify runtimes, dependencies, Compose config
 ```bash
 npm run check:local
 ```
+
+After migrations are applied, add the repeatable local fixtures with `NODE_ENV=development npm run db:seed:dev --workspace=packages/backend`. For restart, migration recovery, or a full local reset, follow [Local Reset and Recovery](./docs/operations/LOCAL_RESET_RECOVERY.md).
 
 ### Step 4: Run the Application
 

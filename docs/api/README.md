@@ -18,6 +18,8 @@ The OpenAPI specification is automatically generated from zod validation schemas
 - **Worked Examples**: [EXAMPLES.md](./EXAMPLES.md) — ready-to-run request/response examples for auth, search, booking and refunds.
 - **Currency & Exchange-Rate Policy**: [CURRENCY_POLICY.md](./CURRENCY_POLICY.md) — supported currencies, settlement rules, and exchange-rate freshness.
 - **Deprecation & Compatibility Policy**: [DEPRECATION_AND_COMPATIBILITY_POLICY.md](./DEPRECATION_AND_COMPATIBILITY_POLICY.md) — version support, 90-day notice period, compatibility checks, and removal criteria.
+- **V1 Flight Search API**: [V1_FLIGHT_SEARCH_API.md](./V1_FLIGHT_SEARCH_API.md) — airport lookup, synchronous and asynchronous search, round-trip results, pagination, validation, correlation IDs, rate limits, and cache policy.
+- **V1 Booking API Contract**: [V1_BOOKING_API_CONTRACT.md](./V1_BOOKING_API_CONTRACT.md) — create, read, and state-transition endpoints with authorization and versioned request schemas.
 - **Cancellation and rate limits**: see the [cancellation flow](./EXAMPLES.md#5-cancellation) and [rate limit table](./EXAMPLES.md#6-rate-limits) in EXAMPLES.md.
 
 ## Schema Organization

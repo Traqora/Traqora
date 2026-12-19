@@ -131,7 +131,7 @@ describe('extractProcessEnvNames / findUndocumented', () => {
 });
 
 describe('repository env.example files', () => {
-  const files = ['env.example', 'packages/backend/env.example'];
+  const files = ['env.example', 'env.production.example', 'packages/backend/env.example'];
 
   it.each(files)('%s follows the documented format', (file) => {
     const { entries, issues } = parseEnvExample(read(file));

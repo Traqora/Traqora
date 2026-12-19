@@ -12,6 +12,8 @@ This setup provides a complete local development environment for Traqora using D
 
 The minimum local backend stack is PostgreSQL, Redis, and Stellar Quickstart. The frontend client is optional when working only on the API. Redis Cluster is also optional and starts only with `docker compose --profile cluster up`.
 
+Use the root [`env.example`](./env.example) for development. The [`env.production.example`](./env.production.example) is a placeholder-only deployment shape and is not a ready-to-run secrets file.
+
 ## Prerequisites
 
 - [Docker](https://www.docker.com/products/docker-desktop/)
@@ -60,11 +62,7 @@ Both the backend and frontend are configured with volume mounts, which means any
 
 ### Database Management
 
-The PostgreSQL database data is persisted in a Docker volume named `postgres_data`. To reset the database, you can run:
-```bash
-docker-compose down -v
-docker-compose up -d
-```
+The PostgreSQL database persists in the `postgres_data` volume. Use the safe restart, migration recovery, and destructive reset steps in [Local Reset and Recovery](./docs/operations/LOCAL_RESET_RECOVERY.md). The destructive volume reset is only for local development and permanently deletes local database state.
 
 ### Logs
 

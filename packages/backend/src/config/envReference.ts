@@ -1,7 +1,7 @@
 /**
  * Environment variable reference generator — issue #762.
  *
- * Parses the structured comments in `env.example` files and renders the reference table in
+ * Parses the structured comments in environment example files and renders the reference table in
  * docs/ENV_REFERENCE.md. Pure functions only; file I/O lives in scripts/env-reference.ts.
  *
  * Expected env.example format (one block per variable, blocks separated by a blank line):

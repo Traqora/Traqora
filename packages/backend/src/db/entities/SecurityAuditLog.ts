@@ -33,6 +33,11 @@ export type SecurityAction =
     | 'data_export_request'
     | 'data_access_request'
     | 'account_deletion_request'
+    | 'account_recovery_success'
+    | 'account_recovery_failure'
+    | 'wallet_binding_conflict'
+    | 'account_created'
+    | 'mfa_backup_codes_regenerated'
     | 'consent_given'
     | 'consent_revoked'
     | 'api_key_created'
@@ -61,11 +66,11 @@ export class SecurityAuditLog {
     adminEmail?: string | null;
 
     @Index()
-    @Column({ type: 'enum', enum: ['user', 'admin', 'system', 'anonymous'] })
+    @Column({ type: process.env.NODE_ENV === 'test' ? 'varchar' : 'enum', enum: ['user', 'admin', 'system', 'anonymous'] })
     actorType!: ActorType;
 
     @Index()
-    @Column({ type: 'enum', enum: [
+    @Column({ type: process.env.NODE_ENV === 'test' ? 'varchar' : 'enum', enum: [
         'login_success',
         'login_failure',
         'logout',
@@ -91,6 +96,11 @@ export class SecurityAuditLog {
         'data_export_request',
         'data_access_request',
         'account_deletion_request',
+        'account_recovery_success',
+        'account_recovery_failure',
+        'wallet_binding_conflict',
+        'account_created',
+        'mfa_backup_codes_regenerated',
         'consent_given',
         'consent_revoked',
         'api_key_created',
@@ -108,7 +118,7 @@ export class SecurityAuditLog {
     @Column({ type: 'text', nullable: true })
     details?: string | null;
 
-    @Column({ type: 'jsonb', nullable: true })
+    @Column({ type: process.env.NODE_ENV === 'test' ? 'simple-json' : 'jsonb', nullable: true })
     metadata?: any;
 
     @Column({ type: 'varchar', length: 64, default: 'unknown' })
@@ -133,7 +143,7 @@ export class SecurityAuditLog {
     @Column({ type: 'boolean', default: false })
     isArchived!: boolean;
 
-    @Column({ type: 'timestamptz', nullable: true })
+    @Column({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz', nullable: true })
     archivedAt?: Date | null;
 
     @Column({ type: 'boolean', default: false })

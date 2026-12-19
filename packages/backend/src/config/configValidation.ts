@@ -25,6 +25,9 @@ const CONFIG_ENV_NAMES: Record<string, string> = {
   jwtRefreshExpiresIn: 'JWT_REFRESH_EXPIRES_IN',
   adminApiKey: 'ADMIN_API_KEY',
   encryptionKey: 'ENCRYPTION_KEY',
+  clientId: 'AMADEUS_CLIENT_ID',
+  clientSecret: 'AMADEUS_CLIENT_SECRET',
+  baseUrl: 'AMADEUS_BASE_URL',
 };
 
 function envNameForPath(path: PropertyKey[]): string {

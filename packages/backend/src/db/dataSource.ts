@@ -13,8 +13,12 @@ import { AdminAuditLog } from "./entities/AdminAuditLog";
 import { Refund } from "./entities/Refund";
 import { User } from "./entities/User";
 import { SupplierOffer } from "./entities/SupplierOffer";
+import { AccountDeletionRequest } from "./entities/AccountDeletionRequest";
+import { SecurityAuditLog } from "./entities/SecurityAuditLog";
+import { UserProfile } from "./entities/UserProfile";
 
 const isTest = process.env.NODE_ENV === "test";
+const isTypeOrmCli = process.argv.some((arg) => /(?:^|[\\/])typeorm[\\/]cli(?:\.js)?$/.test(arg));
 
 export const AppDataSource = new DataSource(
   isTest
@@ -35,6 +39,9 @@ export const AppDataSource = new DataSource(
         Refund,
         User,
         SupplierOffer,
+        AccountDeletionRequest,
+        SecurityAuditLog,
+        UserProfile,
       ],
       logging: false,
     }
@@ -55,6 +62,9 @@ export const AppDataSource = new DataSource(
         Refund,
         User,
         SupplierOffer,
+        AccountDeletionRequest,
+        SecurityAuditLog,
+        UserProfile,
       ],
       migrations: [__dirname + "/migrations/*.{js,ts}"],
       ssl:
@@ -91,7 +101,7 @@ export const initDataSource = async () => {
 // Exported so one-shot entrypoints (notably the staging seeder) can await the
 // schema instead of racing it (issue #749).
 export const startupMigrations: Promise<void> = (async () => {
-  if (isTest) return;
+  if (isTest || isTypeOrmCli) return;
   try {
     // The connection must exist before `showMigrations` can run. Without this
     // the first call rejects with CannotExecuteNotConnectedError and the

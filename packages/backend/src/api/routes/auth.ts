@@ -6,6 +6,9 @@ import { requireAuth } from '../../middleware/authMiddleware';
 import { AppDataSource } from '../../db/dataSource';
 import { User } from '../../db/entities/User';
 import { UnauthorizedError, BadRequestError, NotFoundError } from '../../utils/errors';
+import { ConflictError } from '../../utils/errors';
+import { auditLog } from '../../middleware/audit';
+import { validateRequest } from '../../middleware/validationMiddleware';
 
 // @ts-ignore
 import type { Router as ExpressRouter } from 'express';
@@ -14,8 +17,25 @@ export const authRoutes = Router();
 
 const getAuthService = () => new AuthService(AppDataSource);
 const getTwoFactorService = () => new TwoFactorService(AppDataSource.getRepository(User));
+const auditLoginAttempt = auditLog({
+    action: (_req, res) => res.locals.auditAction ?? (res.statusCode === 409
+        ? 'wallet_binding_conflict'
+        : res.statusCode >= 200 && res.statusCode < 300 ? 'login_success' : 'login_failure'),
+    resource: 'traveler_auth',
+    includeFailures: true,
+    getResourceId: (req) => typeof req.body?.walletAddress === 'string' ? req.body.walletAddress : null,
+    getDetails: (_req, res) => ({ statusCode: res.statusCode }),
+});
+const auditRecoveryAttempt = auditLog({
+    action: (_req, res) => res.statusCode >= 200 && res.statusCode < 300
+        ? 'account_recovery_success' : 'account_recovery_failure',
+    resource: 'traveler_account_recovery',
+    includeFailures: true,
+    getResourceId: (req) => typeof req.body?.walletAddress === 'string' ? req.body.walletAddress : null,
+    getDetails: (_req, res) => ({ statusCode: res.statusCode }),
+});
 
-authRoutes.post('/challenge', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/challenge', validateRequest('/api/v1/auth/challenge'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress } = req.body;
         const authService = getAuthService();
@@ -26,7 +46,7 @@ authRoutes.post('/challenge', async (req: Request, res: Response, next: NextFunc
     }
 });
 
-authRoutes.post('/verify', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/verify', validateRequest('/api/v1/auth/verify'), auditLoginAttempt, async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress, signature, walletType } = req.body;
         const authService = getAuthService();
@@ -34,7 +54,9 @@ authRoutes.post('/verify', async (req: Request, res: Response, next: NextFunctio
         // Auth errors should generally result in 401
         try {
             const result = await authService.verifySignature(walletAddress, signature, walletType);
-            res.json(result);
+            const { accountCreated, ...tokens } = result;
+            res.locals.auditAction = accountCreated ? 'account_created' : 'login_success';
+            res.json(tokens);
         } catch (authErr: any) {
             if (
                 authErr.message.includes('Invalid signature') ||
@@ -42,6 +64,8 @@ authRoutes.post('/verify', async (req: Request, res: Response, next: NextFunctio
                 authErr.message.includes('Unsupported wallet')
             ) {
                 next(new UnauthorizedError(authErr.message));
+            } else if (authErr.message === 'WALLET_BINDING_CONFLICT') {
+                next(new ConflictError('Wallet address is already associated with an account'));
             } else if (authErr.message === 'TWO_FACTOR_REQUIRED') {
                 res.status(200).json({ requiresTwoFactor: true, walletAddress });
             } else {
@@ -54,7 +78,7 @@ authRoutes.post('/verify', async (req: Request, res: Response, next: NextFunctio
 });
 
 // Complete login with 2FA token
-authRoutes.post('/verify-2fa', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/verify-2fa', validateRequest('/api/v1/auth/verify-2fa'), auditLoginAttempt, async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress, token, isBackupCode } = req.body;
         const authService = getAuthService();
@@ -66,23 +90,26 @@ authRoutes.post('/verify-2fa', async (req: Request, res: Response, next: NextFun
                 isBackupCode || false
             );
             res.json(result);
-        } catch (authErr: any) {
-            if (
-                authErr.message.includes('Invalid TOTP token') ||
-                authErr.message.includes('Invalid backup code') ||
-                authErr.message.includes('2FA not enabled')
-            ) {
-                next(new UnauthorizedError(authErr.message));
-            } else {
-                next(authErr);
-            }
+        } catch {
+            next(new UnauthorizedError('Verification could not be completed'));
         }
     } catch (err: any) {
         next(err);
     }
 });
 
-authRoutes.post('/refresh', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/recover', validateRequest('/api/v1/auth/recover'), auditRecoveryAttempt, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { walletAddress, recoveryCode } = req.body;
+        const authService = getAuthService();
+        const result = await authService.verifyTwoFactorAndIssueTokens(walletAddress, recoveryCode, true);
+        res.json(result);
+    } catch {
+        next(new UnauthorizedError('Recovery could not be completed'));
+    }
+});
+
+authRoutes.post('/refresh', validateRequest('/api/v1/auth/refresh'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { refreshToken } = req.body;
         const authService = getAuthService();
@@ -94,7 +121,7 @@ authRoutes.post('/refresh', async (req: Request, res: Response, next: NextFuncti
     }
 });
 
-authRoutes.post('/logout', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/logout', requireAuth, auditLog({ action: 'logout', resource: 'traveler_auth' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const walletAddress = req.user?.walletAddress;
         if (!walletAddress) {
@@ -139,7 +166,7 @@ authRoutes.post('/biometric/register/begin', requireAuth, async (req: Request, r
 });
 
 // 2FA Enable - Verify TOTP token and enable 2FA
-authRoutes.post('/2fa/enable', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/2fa/enable', requireAuth, auditLog({ action: 'mfa_enabled', resource: 'traveler_mfa' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const walletAddress = req.user?.walletAddress;
         if (!walletAddress) {
@@ -162,7 +189,13 @@ authRoutes.post('/2fa/enable', requireAuth, async (req: Request, res: Response, 
 });
 
 // 2FA Verify - Verify TOTP token during login
-authRoutes.post('/2fa/verify', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/2fa/verify', auditLog({
+    action: (_req, res) => res.statusCode >= 200 && res.statusCode < 300 ? 'mfa_verification_success' : 'mfa_verification_failure',
+    resource: 'traveler_mfa',
+    includeFailures: true,
+    getResourceId: (req) => typeof req.body?.walletAddress === 'string' ? req.body.walletAddress : null,
+    getDetails: (_req, res) => ({ statusCode: res.statusCode }),
+}), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress, token } = req.body;
         if (!walletAddress || !token) {
@@ -173,7 +206,7 @@ authRoutes.post('/2fa/verify', async (req: Request, res: Response, next: NextFun
         res.json({ verified: true });
     } catch (err: any) {
         if (err.message.includes('Invalid TOTP token') || err.message.includes('2FA not enabled')) {
-            next(new UnauthorizedError(err.message));
+            next(new UnauthorizedError('Verification could not be completed'));
         } else {
             next(err);
         }
@@ -181,7 +214,13 @@ authRoutes.post('/2fa/verify', async (req: Request, res: Response, next: NextFun
 });
 
 // 2FA Verify Backup Code
-authRoutes.post('/2fa/verify-backup', async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/2fa/verify-backup', auditLog({
+    action: (_req, res) => res.statusCode >= 200 && res.statusCode < 300 ? 'mfa_verification_success' : 'mfa_verification_failure',
+    resource: 'traveler_mfa',
+    includeFailures: true,
+    getResourceId: (req) => typeof req.body?.walletAddress === 'string' ? req.body.walletAddress : null,
+    getDetails: (_req, res) => ({ statusCode: res.statusCode }),
+}), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { walletAddress, code } = req.body;
         if (!walletAddress || !code) {
@@ -192,7 +231,7 @@ authRoutes.post('/2fa/verify-backup', async (req: Request, res: Response, next: 
         res.json({ verified: true, message: 'Backup code used. Please regenerate your backup codes.' });
     } catch (err: any) {
         if (err.message.includes('Invalid backup code') || err.message.includes('2FA not enabled')) {
-            next(new UnauthorizedError(err.message));
+            next(new UnauthorizedError('Verification could not be completed'));
         } else {
             next(err);
         }
@@ -200,7 +239,7 @@ authRoutes.post('/2fa/verify-backup', async (req: Request, res: Response, next: 
 });
 
 // 2FA Disable
-authRoutes.post('/2fa/disable', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/2fa/disable', requireAuth, auditLog({ action: 'mfa_disabled', resource: 'traveler_mfa' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const walletAddress = req.user?.walletAddress;
         if (!walletAddress) {
@@ -238,7 +277,7 @@ authRoutes.post('/biometric/register/complete', requireAuth, async (req: Request
 });
 
 // 2FA Regenerate Backup Codes
-authRoutes.post('/2fa/regenerate-backup-codes', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+authRoutes.post('/2fa/regenerate-backup-codes', requireAuth, auditLog({ action: 'mfa_backup_codes_regenerated', resource: 'traveler_mfa' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const walletAddress = req.user?.walletAddress;
         if (!walletAddress) {

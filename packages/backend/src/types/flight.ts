@@ -17,12 +17,22 @@ export interface FlightSegment {
   fareBrand: string;
 }
 
+export interface FlightPriceBreakdown {
+  baseFare: number;
+  taxes: number;
+  fees: number;
+  total: number;
+  currency: string;
+}
+
 export interface Flight {
   id: string;
   from: string;
   to: string;
   date: string;
   departure_time: string;
+  /** Arrival instant in UTC when supplied by the provider. */
+  arrival_time?: string;
   airline: string;
   stops: number;
   duration: number;
@@ -38,9 +48,27 @@ export interface Flight {
   /** Opaque handle to the server-side offer record (#1050). */
   offerRef?: string;
   offerExpiresAt?: string;
+  /** Per-traveler price components when supplied by the provider (#1079). */
+  priceBreakdown?: FlightPriceBreakdown;
+}
+
+/**
+ * Booking-ready provider result. `offerRef` is the stable opaque server key;
+ * `providerOfferId` is provider-scoped and must not be used as a global key.
+ */
+export interface ProviderNeutralFlightOffer extends Flight {
+  providerOfferId: string;
+  offerRef: string;
+  offerExpiresAt: string;
 }
 
 export interface EnrichedFlight extends Flight {
+  /** Local display time resolved from the origin airport's validated time zone. */
+  departure_local_time: string;
+  departure_time_zone: string;
+  /** Local display time resolved from the destination airport's validated time zone. */
+  arrival_local_time?: string;
+  arrival_time_zone?: string;
   /** Currency the displayed `price`/`pricing` values are denominated in. */
   currency?: string;
   pricing: {

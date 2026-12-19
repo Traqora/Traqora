@@ -34,6 +34,15 @@ values, the job now fails instead of sending smoke traffic to production.
 If credentials are unset, the provider is **skipped** and the job succeeds so
 forks and local CD dry-runs are not blocked.
 
+At startup, the Amadeus client ID and secret must either both be configured or
+both be absent. A configured `AMADEUS_BASE_URL` must use HTTPS. The live
+`GET /health/services` response includes a `flightSupplier` component with
+`not_configured`, `healthy`, `authentication_failed`, `unreachable`, or
+`unavailable` status plus separate `reachable` and `authenticated` booleans.
+Supplier outages do not change the overall database/cache/Stellar
+readiness status, and health responses never include credentials, tokens,
+upstream URLs, or raw supplier error text.
+
 ## Failure cases
 
 | Case | Result |

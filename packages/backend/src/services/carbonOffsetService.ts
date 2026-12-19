@@ -6,6 +6,15 @@ import { OffsetProject, OffsetProjectType } from '../db/entities/OffsetProject';
 import { Flight } from '../db/entities/Flight';
 import { logger } from '../utils/logger';
 import { BadRequestError, NotFoundError } from '../utils/errors';
+import {
+  DEFAULT_EMISSIONS_METHODOLOGY_VERSION,
+  buildEmissionsMetadata,
+  resolveEmissionsMethodology,
+} from './emissionsMethodology';
+import {
+  EmissionsCoverageSummary,
+  evaluateEmissionsCoverage,
+} from './emissionsCoverage';
 
 export interface CarbonFootprint {
   flightId: string;
@@ -13,6 +22,11 @@ export interface CarbonFootprint {
   cabinClassFactor: number;
   distanceKm: number;
   calculationMethod: string;
+  methodologyVersion: string;
+  methodologySource: string;
+  calculatedAt: string;
+  isEstimate: true;
+  coverage: EmissionsCoverageSummary;
 }
 
 export interface OffsetCost {
@@ -166,25 +180,41 @@ export class CarbonOffsetService {
   async calculateFlightFootprint(
     flightId: string,
     cabinClass: string = 'economy',
+    methodologyVersion: string = DEFAULT_EMISSIONS_METHODOLOGY_VERSION,
   ): Promise<CarbonFootprint> {
     const flight = await this.flightRepo.findOne({ where: { id: flightId } });
     if (!flight) throw new NotFoundError('Flight not found');
 
-    const cabinClassFactor = CABIN_CLASS_FACTORS[cabinClass] ?? 1;
+    const methodology = resolveEmissionsMethodology(methodologyVersion);
+    const cabinClassFactor =
+      methodology.cabinClassFactors[cabinClass] ??
+      CABIN_CLASS_FACTORS[cabinClass] ??
+      1;
 
-    const distanceKm = this.estimateDistance(
+    const { distanceKm, hasExactCoordinates } = this.estimateDistanceWithCoverage(
       flight.fromAirport,
       flight.toAirport,
     );
 
-    const totalCO2kg = Math.round(distanceKm * EMISSIONS_PER_KM_KG * cabinClassFactor);
+    const totalCO2kg = Math.round(
+      distanceKm * methodology.emissionsPerKmKg * cabinClassFactor,
+    );
+    const coverage = evaluateEmissionsCoverage(totalCO2kg, [
+      {
+        fromAirport: flight.fromAirport,
+        toAirport: flight.toAirport,
+        hasExactCoordinates,
+      },
+    ]);
 
     return {
       flightId,
       totalCO2kg,
       cabinClassFactor,
       distanceKm,
-      calculationMethod: 'ICAO_CARBON_EMISSIONS_CALCULATOR_V2',
+      ...buildEmissionsMetadata(methodology),
+      isEstimate: true,
+      coverage,
     };
   }
 
@@ -493,6 +523,13 @@ export class CarbonOffsetService {
   }
 
   private estimateDistance(from: string, to: string): number {
+    return this.estimateDistanceWithCoverage(from, to).distanceKm;
+  }
+
+  private estimateDistanceWithCoverage(
+    from: string,
+    to: string,
+  ): { distanceKm: number; hasExactCoordinates: boolean } {
     const airports: Record<string, { lat: number; lon: number }> = {
       JFK: { lat: 40.6413, lon: -73.7781 },
       LAX: { lat: 33.9425, lon: -118.4081 },
@@ -520,7 +557,7 @@ export class CarbonOffsetService {
     const toAirport = airports[to?.toUpperCase()];
 
     if (!fromAirport || !toAirport) {
-      return 1000;
+      return { distanceKm: 1000, hasExactCoordinates: false };
     }
 
     const R = 6371;
@@ -533,7 +570,7 @@ export class CarbonOffsetService {
         Math.sin(dLon / 2) *
         Math.sin(dLon / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return Math.round(R * c);
+    return { distanceKm: Math.round(R * c), hasExactCoordinates: true };
   }
 
   private toRad(deg: number): number {

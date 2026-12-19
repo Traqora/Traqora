@@ -24,4 +24,7 @@ export class AccountDeletionRequest {
 
   @CreateDateColumn()
   requestedAt: Date;
+
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz', nullable: true })
+  processedAt: Date | null;
 }

@@ -41,6 +41,7 @@ import { trackingRoutes } from './api/routes/tracking';
 import { feedbackRoutes } from './api/routes/feedback';
 import { stellarExpertRoutes } from './api/routes/stellarExpert';
 import { createCurrencyRoutes } from './api/routes/currencies';
+import { userProfileRoutes } from './api/routes/userProfile';
 
 // @ts-ignore
 import swaggerUi from 'swagger-ui-express';
@@ -161,6 +162,7 @@ export const createApp = async (options: AppOptions = {}) => {
     cors({
       origin: config.corsOrigin,
       credentials: true,
+      exposedHeaders: ['X-Correlation-ID'],
     })
   );
 
@@ -213,7 +215,8 @@ export const createApp = async (options: AppOptions = {}) => {
   app.use('/api/v1/analytics', analyticsRoutes);
 
 
-  app.use('/api/v1/auth', validateRequest('/api/v1/auth/challenge'), validateRequest('/api/v1/auth/verify'), validateRequest('/api/v1/auth/refresh'), authRoutes);
+  app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/users/me/profile', userProfileRoutes);
   app.use('/api/v1/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware, undefined, searchJobService));
   app.use('/api/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware, undefined, searchJobService));
   app.use('/api/v1/flight-status', requireAuth, createFlightRoutes(flightSearchService));

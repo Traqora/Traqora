@@ -6,6 +6,7 @@ Soroban XDR and shows a concise, safe summary:
 - the contract action (for example `create_booking`) and contract ID,
 - the active Stellar network,
 - the estimated network fee in XLM and stroops,
+- the payment asset, payment amount, optional quote conversion rate, and exchange-rate timestamp when payment asset conversion details are supplied (#1086),
 - the simulation outcome, with instruction count and latest ledger when the
   backend supplied a simulation result.
 

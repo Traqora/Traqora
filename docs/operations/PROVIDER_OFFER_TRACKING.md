@@ -1,8 +1,30 @@
 # Provider offer identifiers
 
-Issues #914 and #1050. The upstream offer identifier from search is carried through
-checkout and confirmation so provider-specific failures can be correlated to
-the original offer.
+Issues #914, #1039 and #1050. The upstream offer identifier from search is
+carried through checkout and confirmation so provider-specific failures can be
+correlated to the original offer.
+
+## Provider-neutral contract (#1039)
+
+Every booking-ready supplier result uses the normalized `Flight` shape in
+`packages/backend/src/types/flight.ts` plus three required values represented
+by `ProviderNeutralFlightOffer`:
+
+| Field | Contract |
+| --- | --- |
+| Normalized flight fields | Route, date/time, carrier, stops, duration, price, availability and cabin use the shared Traqora types; supplier-specific payload names do not escape the adapter. |
+| `providerOfferId` | Non-empty identifier scoped to its provider. Diagnostic/correlation value only; it is not globally unique and is never accepted from a booking request. |
+| `offerRef` | Opaque server-generated reference for the stored offer. This is the stable key clients use to quote/book, subject to ownership and route/price checks. |
+| `offerExpiresAt` | Explicit UTC expiry returned with the search result. V1 currently sets a 30-minute lifetime; expired references fail with `409 OFFER_EXPIRED` and require a new search. |
+
+`SupplierOfferStore` validates the provider name, supplier ID, currency, and
+normalized flight's core fields before persistence. Malformed or unidentified
+offers may remain visible in search but receive no `offerRef` and are not
+eligible for validated-offer checkout. This does not change legacy catalog-only
+booking behavior in the existing booking API. The raw supplier payload stays
+server-side for repricing/order API use and is never returned to the client. A
+provider adapter must map into the shared shape and pass the same contract;
+adding a provider-specific public response shape is out of scope.
 
 ## Contract
 

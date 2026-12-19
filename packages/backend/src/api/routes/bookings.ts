@@ -1,3 +1,4 @@
+import { getBookingForRequester } from "../../middleware/bookingAccess";
 import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/authMiddleware";
@@ -28,6 +29,12 @@ import { bookingRateLimit, excludingPaths } from "../../middleware/rate-limit-ti
 import { supplierOfferStore } from "../../services/supplierOfferStore";
 
 const router = Router();
+
+router.param('id', (req, _res, next, bookingId) => {
+  getBookingForRequester(bookingId, req, [])
+    .then(() => next())
+    .catch(next);
+});
 
 // Per-tier booking rate limiting (#550), applied to every route on this
 // router except the Stripe webhook — see excludingPaths's doc comment.
@@ -106,7 +113,14 @@ const createBookingSchema = z.object({
   repriceAccepted: z.boolean().optional(),
 });
 
-import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
+const createValidatedOfferBookingSchema = z.object({
+  flightId: z.string().uuid(),
+  passenger: passengerSchema,
+  offerRef: z.string().uuid(),
+  repriceAccepted: z.boolean().optional(),
+});
+
+import { BadRequestError, NotFoundError, ConflictError, InternalServerError, UnauthorizedError } from "../../utils/errors";
 
 export const FORBIDDEN_CLIENT_TOTAL_FIELDS = [
   "amountCents",
@@ -222,6 +236,79 @@ router.post(
       }
       throw new ConflictError(error.message || "Booking failed");
     }
+  }),
+);
+
+router.post(
+  "/from-offer",
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.user?.walletAddress) {
+      throw new UnauthorizedError("Authenticated traveler wallet is required");
+    }
+
+    const parsed = createValidatedOfferBookingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
+    const idempotencyKeyHeader = req.header("Idempotency-Key");
+    if (!idempotencyKeyHeader || idempotencyKeyHeader.length > 128) {
+      throw new BadRequestError("Idempotency-Key header is required and must be at most 128 characters");
+    }
+
+    const requestHash = hashObject({
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
+      walletAddress: req.user.walletAddress,
+      offerRef: parsed.data.offerRef,
+      ...(parsed.data.repriceAccepted !== undefined && {
+        repriceAccepted: parsed.data.repriceAccepted,
+      }),
+    });
+
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const idempotencyRepo = AppDataSource.getRepository(IdempotencyKey);
+
+    const idem = await getOrCreateIdempotencyKey({
+      key: idempotencyKeyHeader,
+      method: "POST",
+      path: "/api/v1/bookings/from-offer",
+      requestHash,
+    });
+
+    if (
+      idem.method !== "POST" ||
+      idem.path !== "/api/v1/bookings/from-offer" ||
+      idem.requestHash !== requestHash
+    ) {
+      throw new ConflictError("Idempotency key reuse with different request");
+    }
+
+    if (idem.resourceId) {
+      const existing = await bookingRepo.findOne({ where: { id: idem.resourceId } });
+      if (existing) {
+        return res.status(200).json({ success: true, data: existing, idempotent: true });
+      }
+    }
+
+    const orchestrationService = new BookingOrchestrationService();
+    const booking = await orchestrationService.createPendingBookingFromValidatedOffer({
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
+      idempotencyKey: idempotencyKeyHeader,
+      walletAddress: req.user.walletAddress,
+      offerRef: parsed.data.offerRef,
+      repriceAccepted: parsed.data.repriceAccepted,
+    });
+
+    idem.resourceId = booking.id;
+    await idempotencyRepo.save(idem);
+
+    return res.status(201).json({
+      success: true,
+      data: booking,
+    });
   }),
 );
 

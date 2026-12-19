@@ -10,7 +10,10 @@ integer US-dollar cents.
 `airport`; lounge products are returned only when an airport is supplied.
 
 The following endpoints require the standard bearer token and enforce booking
-ownership when the booking has a wallet address:
+ownership: the booking's passenger wallet must match the authenticated wallet.
+A booking owned by another wallet (or with no owner) is reported as
+`404 Booking not found`, exactly like a booking that does not exist, so booking
+ids cannot be probed across accounts:
 
 - `POST /api/v1/ancillary/purchases` purchases a catalog item using `bookingId`,
   `serviceCode`, optional `quantity`, and optional `details`. Lounge purchases must
@@ -19,6 +22,8 @@ ownership when the booking has a wallet address:
   `targetClass`, and `bidCents`.
 - `GET /api/v1/ancillary/recommendations/:bookingId` excludes services already
   purchased for the booking.
+- `GET /api/v1/ancillary/availability/:bookingId/:serviceCode` checks whether a
+  service can currently be added to the booking.
 
 The server always resolves the price from its catalog. A caller cannot override a
 catalog price in the request.

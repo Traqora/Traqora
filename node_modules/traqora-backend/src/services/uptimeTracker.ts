@@ -470,7 +470,7 @@ export class UptimeTracker extends EventEmitter {
   private calculateLongestUptimeStreak(): number {
     let longestStreak = 0;
     let currentStreak = 0;
-    let streakStart?: Date;
+    let streakStart: Date | undefined;
 
     for (const event of this.events) {
       if (event.eventType === 'UP') {
