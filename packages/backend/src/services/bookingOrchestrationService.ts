@@ -292,6 +292,22 @@ export class BookingOrchestrationService {
   private flightRepo = AppDataSource.getRepository(Flight);
   private passengerRepo = AppDataSource.getRepository(Passenger);
 
+  /**
+   * Optional supplier availability check injected at construction time.
+   * Defaults to a no-op. Tests and future Amadeus wiring can inject a real
+   * check; it must throw InventoryUnavailableError when the offer is gone.
+   */
+  private readonly supplierAvailabilityCheck: (
+    flight: Flight,
+  ) => Promise<void>;
+
+  constructor(
+    supplierAvailabilityCheck?: (flight: Flight) => Promise<void>,
+  ) {
+    this.supplierAvailabilityCheck =
+      supplierAvailabilityCheck ?? ((_flight) => Promise.resolve());
+  }
+
   async createBooking(params: {
     flightId: string;
     passenger: {
