@@ -7,7 +7,6 @@ import morgan from 'morgan';
 import { securityMiddleware } from './middleware/securityMiddleware';
 import { createFlightRoutes } from './api/routes/flights';
 import { bookingRoutes } from './api/routes/bookings';
-import selfTransferRoutes from './api/routes/selfTransfer';
 import { refundRoutes } from './api/routes/refunds';
 import { insuranceRoutes } from './api/routes/insurance';
 import { groupBookingRoutes } from './api/routes/group-bookings';
@@ -18,23 +17,36 @@ import { adminAuthRoutes } from './api/routes/admin/auth';
 import { adminFlightRoutes } from './api/routes/admin/flights';
 import { adminUserRoutes } from './api/routes/admin/users';
 import { adminBookingRoutes } from './api/routes/admin/bookings';
-import { adminOperationsRoutes } from './api/routes/admin/operations';
-import { adminSupportRoutes } from './api/routes/admin/support';
 import { adminAnalyticsRoutes } from './api/routes/admin/analytics';
 import { adminRefundRoutes } from './api/routes/admin/refunds';
 import { tenantAnalyticsRoutes } from './api/routes/admin/tenantAnalytics';
 import { analyticsAuditRoutes } from './api/routes/admin/analyticsAudit';
 import { collaborationRoutes } from './api/routes/collaboration';
 import { authRoutes } from './api/routes/auth';
+import { alertRoutes } from './api/routes/alerts';
+import { reviewRoutes } from './api/routes/reviews';
+import { flightStatusRoutes } from './api/routes/flightStatus';
+import { analyticsRoutes } from './api/routes/analytics';
+import { auditRoutes } from './api/routes/audit';
+import disputeRoutes from './api/routes/disputes';
+import serviceRoutes from './api/routes/services';
+import ancillaryRoutes from './api/routes/ancillary';
+import contractEventRoutes from './api/routes/contract-events';
+import transactionRoutes from './api/routes/transactions';
+import checkinRoutes from './api/routes/checkin';
+import journeyRoutes from './api/routes/journeys';
+import notificationRoutes from './api/routes/notifications';
+import { carbonRoutes } from './api/routes/carbon';
+import { trackingRoutes } from './api/routes/tracking';
+import { feedbackRoutes } from './api/routes/feedback';
+import { stellarExpertRoutes } from './api/routes/stellarExpert';
+import { createCurrencyRoutes } from './api/routes/currencies';
+import { userProfileRoutes } from './api/routes/userProfile';
 
 // @ts-ignore
 import swaggerUi from 'swagger-ui-express';
 import { openApiDocument } from './api/openapi/generator';
 import { validateRequest } from './middleware/validationMiddleware';
-import {
-  corsOriginMatcher,
-  resolveCorsAllowedOrigins,
-} from './config/browserSecurity';
 
 // @ts-ignore
 import type { Application } from 'express';
@@ -43,6 +55,10 @@ import {
   createDefaultFlightSearchService,
   FlightSearchService,
 } from './services/flightSearchService';
+import {
+  createSearchJobService,
+  SearchJobService,
+} from './services/searchJobService';
 import { errorHandler, asyncHandler } from './utils/errorHandler';
 import { logger } from './utils/logger';
 import { cspMiddleware } from './middleware/csp';
@@ -65,10 +81,10 @@ import { AppError } from './services/ErrorHandlingService';
 import { requestLogger } from './middleware/requestLogger';
 import { analyticsAuditLogger } from './middleware/audit-logger';
 import { auditLog as auditLogger } from './middleware/audit';
-import { authRateLimiter } from './middleware/highRiskRateLimit';
 
 export interface AppOptions {
   flightSearchService?: FlightSearchService;
+  searchJobService?: SearchJobService;
   globalRateLimit?: false | Partial<IpRateLimitOptions>;
   tieredRateLimit?: false | Partial<TieredRateLimitOptions>;
   searchRateLimit?: false | Partial<IpRateLimitOptions>;
@@ -83,6 +99,8 @@ export const createApp = async (options: AppOptions = {}) => {
   }
 
   const flightSearchService = options.flightSearchService || createDefaultFlightSearchService();
+  const searchJobService =
+    options.searchJobService || createSearchJobService(flightSearchService);
 
   const globalRateLimitMiddleware =
     options.globalRateLimit === false
@@ -142,8 +160,9 @@ export const createApp = async (options: AppOptions = {}) => {
   app.use(securityMiddleware);
   app.use(
     cors({
-      origin: corsOriginMatcher(resolveCorsAllowedOrigins(config)),
+      origin: config.corsOrigin,
       credentials: true,
+      exposedHeaders: ['X-Correlation-ID'],
     })
   );
 
@@ -196,27 +215,20 @@ export const createApp = async (options: AppOptions = {}) => {
   app.use('/api/v1/analytics', analyticsRoutes);
 
 
-  app.use('/api/v1/auth', authRateLimiter, validateRequest('/api/v1/auth/challenge'), validateRequest('/api/v1/auth/verify'), validateRequest('/api/v1/auth/refresh'), authRoutes);
-  app.use('/api/v1/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware));
-  app.use('/api/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware));
+  app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/users/me/profile', userProfileRoutes);
+  app.use('/api/v1/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware, undefined, searchJobService));
+  app.use('/api/flights', createFlightRoutes(flightSearchService, searchRateLimitMiddleware, undefined, searchJobService));
   app.use('/api/v1/flight-status', requireAuth, createFlightRoutes(flightSearchService));
   app.use('/api/v1/bookings', requireAuth, validateRequest('/api/v1/bookings'), bookingRoutes);
-  app.use('/api/v1/self-transfer', requireAuth, selfTransferRoutes);
   app.use('/api/v1/refunds', requireAuth, validateRequest('/api/v1/refunds/request'), refundRoutes);
-  // Booking routes enforce explicit per-route auth/validation; Stripe webhook remains
-  // public and is authenticated by Stripe signature verification in-route.
-  app.use('/api/v1/bookings', bookingRoutes);
-  // Refund routes enforce explicit per-route authz/validation (user ownership or admin role).
-  app.use('/api/v1/refunds', refundRoutes);
   app.use('/api/v1/security', requireAuth, securityRoutes);
 
   // Admin routes
-  app.use('/api/v1/admin/auth', authRateLimiter, adminAuthRoutes);
+  app.use('/api/v1/admin/auth', adminAuthRoutes);
   app.use('/api/v1/admin/flights', adminFlightRoutes);
   app.use('/api/v1/admin/users', adminUserRoutes);
   app.use('/api/v1/admin/bookings', adminBookingRoutes);
-  app.use('/api/v1/admin/operations', adminOperationsRoutes);
-  app.use('/api/v1/admin/support', adminSupportRoutes);
   app.use('/api/v1/admin/analytics', analyticsAuditRoutes);
   app.use('/api/v1/admin/analytics', analyticsAuditLogger);
   app.use('/api/v1/admin/analytics', adminAnalyticsRoutes);
@@ -231,7 +243,7 @@ export const createApp = async (options: AppOptions = {}) => {
   app.use('/api/v1/ancillary', ancillaryRoutes);
   app.use('/api/v1/contract-events', contractEventRoutes);
   app.use('/api/v1/stellar-expert', stellarExpertRoutes);
-  app.use('/api/v1/transactions', requireAuth, transactionRoutes);
+  app.use('/api/v1/transactions', transactionRoutes);
   app.use('/api/v1/checkin', requireAuth, checkinRoutes);
   app.use('/api/v1/journeys', journeyRoutes);
   app.use('/api/v1/carbon', carbonRoutes);

@@ -115,7 +115,7 @@ export function signWebhook(
 export function verifyWebhook(
   rawBody: unknown,
   headers: Record<string, unknown>,
-  secret: string,
+  secret: string | readonly string[],
   opts: VerifyOptions = {}
 ): VerifyResult {
   const maxAgeSeconds = opts.maxAgeSeconds ?? DEFAULT_MAX_AGE_SECONDS;
@@ -172,8 +172,18 @@ export function verifyWebhook(
     return { valid: false, reason: 'missing_nonce' };
   }
 
+  const secrets = (Array.isArray(secret) ? secret : [secret]).filter(
+    (s): s is string => typeof s === 'string' && s.length > 0,
+  );
+  if (secrets.length === 0) {
+    return { valid: false, reason: 'missing_signing_secret' };
+  }
+
   const canonical = `${timestamp}.${nonce}.${body}`;
-  if (!timingSafeEqualHex(hmacHex(secret, canonical), signature)) {
+  const matched = secrets.some((candidate) =>
+    timingSafeEqualHex(hmacHex(candidate, canonical), signature),
+  );
+  if (!matched) {
     return { valid: false, reason: 'signature_mismatch' };
   }
 

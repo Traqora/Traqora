@@ -1,8 +1,6 @@
+use soroban_sdk::{testutils::Address as _, Address, Env, Symbol};
+
 use flight_booking::{FlightBookingContract, FlightBookingContractClient};
-use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger},
-    Address, Env, Symbol,
-};
 
 #[test]
 fn test_reserve_seat_happy_path() {

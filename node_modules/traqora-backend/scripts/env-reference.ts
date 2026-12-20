@@ -18,7 +18,7 @@ import {
 } from '../src/config/envReference';
 
 const repoRoot = path.resolve(__dirname, '../../..');
-const SOURCES = ['env.example', 'packages/backend/env.example'];
+const SOURCES = ['env.example', 'env.production.example', 'packages/backend/env.example'];
 const OUTPUT = 'docs/ENV_REFERENCE.md';
 const CONFIG_FILE = 'packages/backend/src/config/index.ts';
 

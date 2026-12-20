@@ -97,7 +97,7 @@ describe('AmadeusAnalyticsClient', () => {
       await client.authenticate();
 
       // Simulate token expiry by advancing time
-      jest.useFakeTimers();
+      jest.useFakeTimers({ advanceTimers: true });
       jest.advanceTimersByTime(2000);
 
       // Next request should trigger re-authentication
@@ -212,15 +212,16 @@ describe('AmadeusAnalyticsClient', () => {
     });
 
     it('should handle flight search errors', async () => {
-      mockedAxios.get.mockRejectedValueOnce(new Error('Search failed'));
+      (mockAxiosInstance.get as jest.Mock).mockRejectedValueOnce(new Error('Search failed'));
 
-      const result = await client.searchFlights({
-        originLocationCode: 'FRA',
-        destinationLocationCode: 'LAX',
-        departureDate: '2026-02-25',
-      });
+      await expect(
+        client.searchFlights({
+          originLocationCode: 'FRA',
+          destinationLocationCode: 'LAX',
+          departureDate: '2026-02-25',
+        })
+      ).rejects.toMatchObject({ code: 'SUPPLIER_UNAVAILABLE' });
 
-      expect(result).toEqual([]);
       expect(logger.error).toHaveBeenCalled();
     });
 
@@ -385,7 +386,7 @@ describe('AmadeusAnalyticsClient', () => {
       });
       await client.authenticate();
 
-      mockedAxios.get.mockResolvedValueOnce({
+      (mockAxiosInstance.get as jest.Mock).mockResolvedValueOnce({
         status: 200,
         headers: {
           'x-ratelimit-limit': '100',

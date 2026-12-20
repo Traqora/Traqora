@@ -13,14 +13,13 @@ export const stripe = new Stripe(apiKey, {
 
 export const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
 
+/** Lazy accessor kept for callers that resolve the client per-operation. */
+export const getStripe = (): Stripe => stripe;
+
 const stripeCircuitBreaker = new CircuitBreaker('stripe-api', {
   failureThreshold: 5,
   recoveryTimeoutMs: 30_000,
 });
-
-/** Read-only circuit state for the operations health view. No credentials are exposed. */
-export const getStripeCircuitState = (): 'CLOSED' | 'OPEN' | 'HALF_OPEN' =>
-  stripeCircuitBreaker.getState();
 
 export const executeStripeOperation = async <T>(
   operationName: string,

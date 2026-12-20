@@ -40,7 +40,11 @@ const sanitizeHeaders = (headers: Request['headers']) => {
 };
 
 export const requestLogger = (req: Request, res: Response, next: NextFunction) => {
-  const correlationId = (req.headers['x-correlation-id'] as string) || uuidv4();
+  const suppliedId = req.headers['x-correlation-id'];
+  const correlationId =
+    typeof suppliedId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(suppliedId)
+      ? suppliedId
+      : uuidv4();
   const requestId = correlationId;
   const store = new Map<string, string>();
   store.set('correlationId', correlationId);
@@ -49,6 +53,7 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
   asyncLocalStorage.run(store, () => {
     const start = process.hrtime.bigint();
     res.locals.requestId = requestId;
+    res.setHeader('X-Correlation-ID', correlationId);
 
     const requestSnapshot = {
       method: req.method,

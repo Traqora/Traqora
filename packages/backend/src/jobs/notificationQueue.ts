@@ -6,7 +6,6 @@ export type NotificationType =
   | "booking"
   | "reminder"
   | "refund"
-  | "payment"
   | "promotional"
   | "flight_delayed"
   | "flight_delayed_significant"
@@ -15,9 +14,7 @@ export type NotificationType =
   | "boarding_reminder"
   | "flight_status"
   | "flight_status_shared"
-  | "refund_initiated"
-  | "booking_cancelled"
-  | "refund_processed";
+  | "refund_initiated";
 
 export interface NotificationPayload {
   userId: string;
