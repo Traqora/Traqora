@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import type { BookingStatus } from '../../../src/db/entities/Booking';
 import {
   buildFunnelReport,
   DEFAULT_FUNNEL_WINDOW_DAYS,
@@ -78,5 +81,92 @@ describe('PAID_BOOKING_STATUSES', () => {
     for (const status of ['created', 'awaiting_payment', 'payment_processing', 'failed']) {
       expect(PAID_BOOKING_STATUSES).not.toContain(status);
     }
+  });
+});
+
+describe('canonical funnel metric definitions (docs/BOOKING_FUNNEL.md)', () => {
+  // A Record over BookingStatus, so adding a status without deciding how the funnel counts it
+  // fails to compile.
+  const COUNTED_AS_PAID: Record<BookingStatus, boolean> = {
+    created: false,
+    awaiting_payment: false,
+    payment_processing: false,
+    failed: false,
+    cancelled: false,
+    CANCELED: false,
+    paid: true,
+    onchain_pending: true,
+    onchain_submitted: true,
+    confirmed: true,
+    refunded: true,
+    refund_rejected: true,
+  };
+
+  const docPath = path.join(__dirname, '../../../docs/BOOKING_FUNNEL.md');
+
+  function documentedStatusTable(): Map<string, boolean> {
+    const doc = fs.readFileSync(docPath, 'utf8');
+    const match = doc.match(/<!-- funnel-status-table:start -->([\s\S]*?)<!-- funnel-status-table:end -->/);
+    if (!match) throw new Error('funnel status table markers are missing from BOOKING_FUNNEL.md');
+
+    const table = new Map<string, boolean>();
+    for (const line of match[1].split('\n')) {
+      const row = line.match(/^\|\s*`([^`]+)`\s*\|\s*(Yes|No)\s*\|/);
+      if (row) table.set(row[1], row[2] === 'Yes');
+    }
+    return table;
+  }
+
+  it('counts exactly the statuses classified as paid', () => {
+    const expectedPaid = Object.entries(COUNTED_AS_PAID)
+      .filter(([, paid]) => paid)
+      .map(([status]) => status)
+      .sort();
+    expect([...PAID_BOOKING_STATUSES].sort()).toEqual(expectedPaid);
+  });
+
+  it('counts cancelled bookings as booked but not paid', () => {
+    expect(PAID_BOOKING_STATUSES).not.toContain('cancelled');
+    expect(PAID_BOOKING_STATUSES).not.toContain('CANCELED');
+  });
+
+  it('keeps refunded bookings in the pay stage because payment succeeded first', () => {
+    expect(PAID_BOOKING_STATUSES).toEqual(expect.arrayContaining(['refunded', 'refund_rejected']));
+  });
+
+  it('documents every booking status exactly as the service counts it', () => {
+    const documented = documentedStatusTable();
+    expect([...documented.keys()].sort()).toEqual(Object.keys(COUNTED_AS_PAID).sort());
+    for (const [status, paid] of Object.entries(COUNTED_AS_PAID)) {
+      expect({ status, paid: documented.get(status) }).toEqual({ status, paid });
+    }
+  });
+
+  it('documents the definition fields of every funnel metric', () => {
+    const doc = fs.readFileSync(docPath, 'utf8');
+    for (const heading of ['Events included', 'Numerator', 'Denominator', 'Cancellation treatment']) {
+      expect(doc).toContain(heading);
+    }
+    for (const field of [
+      'stages[search].count',
+      'stages[book].count',
+      'stages[pay].count',
+      'stages[book].conversionFromPrevious',
+      'stages[pay].conversionFromPrevious',
+      'stages[*].dropOffFromPrevious',
+      'overallConversionRate',
+    ]) {
+      expect(doc).toContain(`\`${field}\``);
+    }
+  });
+
+  it('matches the documented book → pay denominator, with cancellations lowering the rate', () => {
+    // 4 bookings in the window: 2 paid, 1 refunded after payment, 1 cancelled.
+    const statuses: BookingStatus[] = ['paid', 'confirmed', 'refunded', 'cancelled'];
+    const payments = statuses.filter((s) => PAID_BOOKING_STATUSES.includes(s)).length;
+    const report = buildFunnelReport({ searches: 8, bookings: statuses.length, payments }, window);
+
+    expect(report.stages[2]).toEqual({ key: 'pay', count: 3, conversionFromPrevious: 75, dropOffFromPrevious: 25 });
+    expect(report.overallConversionRate).toBe(37.5);
   });
 });
