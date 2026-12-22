@@ -182,12 +182,20 @@ fn test_payment_replay_prevention_across_bookings() {
 }
 
 #[test]
+fn test_idempotent_supplier_booking_submission() {
 fn test_idempotent_booking_creation() {
     let env = new_env();
     let actors = generate_actors(&env);
     let contracts = register_contracts(&env);
     initialize_token(&env, &contracts.token, &actors.admin);
 
+    let price = 120_0000000i128;
+    let supplier_ref = Symbol::new(&env, "sup_ref_abc123");
+
+    let booking_id_1 = contracts.booking.create_booking_with_ref(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL999"),
     let price = 100_0000000i128;
     let idempotency_key = Some(Symbol::new(&env, "idem_key_123"));
 
@@ -200,6 +208,14 @@ fn test_idempotent_booking_creation() {
         &1704067200,
         &price,
         &contracts.token.address,
+        &supplier_ref,
+    );
+
+    // Retry with the same supplier reference should return the identical booking id idempotently
+    let booking_id_2 = contracts.booking.create_booking_with_ref(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL999"),
         &idempotency_key,
     );
 
@@ -212,6 +228,17 @@ fn test_idempotent_booking_creation() {
         &1704067200,
         &price,
         &contracts.token.address,
+        &supplier_ref,
+    );
+
+    assert_eq!(booking_id_1, booking_id_2);
+    let booking = contracts.booking.get_booking(&booking_id_1).unwrap();
+    assert_eq!(booking.status, Symbol::new(&env, "pending"));
+}
+
+#[test]
+#[should_panic(expected = "Supplier reference reuse with mismatched booking parameters")]
+fn test_idempotent_supplier_booking_mismatched_data() {
         &idempotency_key,
     );
 
@@ -250,6 +277,25 @@ fn test_invalid_state_transition_pay_cancelled_booking() {
     let contracts = register_contracts(&env);
     initialize_token(&env, &contracts.token, &actors.admin);
 
+    let price1 = 120_0000000i128;
+    let price2 = 150_0000000i128;
+    let supplier_ref = Symbol::new(&env, "sup_ref_conflict");
+
+    let _booking_id_1 = contracts.booking.create_booking_with_ref(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL999"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price1,
+        &contracts.token.address,
+        &supplier_ref,
+    );
+
+    // Retry with the same supplier reference but mismatched price/parameters should fail or validate.
+    // Here we test a strict validation or simulation path if mismatched data is provided.
+    let _booking_id_2 = contracts.booking.create_booking_with_ref(
     let price = 100_0000000i128;
     let booking_id = contracts.booking.create_booking(
         &actors.passenger,
@@ -312,6 +358,10 @@ fn test_concurrent_transition_attempts_serialized() {
         &Symbol::new(&env, "JFK"),
         &Symbol::new(&env, "LAX"),
         &1704067200,
+        &price2,
+        &contracts.token.address,
+        &supplier_ref,
+    );
         &price,
         &contracts.token.address,
     );
