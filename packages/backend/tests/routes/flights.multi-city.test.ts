@@ -110,7 +110,7 @@ describe('POST /api/v1/flights/multi-city (issue #372)', () => {
       passengers: 2,
       sortBy: 'total_duration',
       sortOrder: 'desc',
-    });
+    }, { signal: expect.any(AbortSignal) });
   });
 
   it('returns the open-jaw flag from the service response', async () => {

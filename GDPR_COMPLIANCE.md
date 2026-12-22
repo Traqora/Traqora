@@ -38,6 +38,10 @@ Data stored on the Stellar blockchain is distributed globally. Users are informe
 
 Personal and operational data is retained no longer than necessary. The authoritative windows are implemented in `packages/backend/src/services/DataRetentionService.ts` and `packages/backend/src/services/analytics/dataRetentionService.ts`.
 
+### Traveler data inventory
+
+The v1 traveler data map covers account, profile, passenger, travel document, search, booking, refund, notification, consent, deletion request, and audit records. Each entry records its purpose, lawful basis, retention period, deletion behavior, and legal exceptions. See [docs/privacy/TRAVELER_DATA_RETENTION.md](docs/privacy/TRAVELER_DATA_RETENTION.md) for the full matrix and the machine-readable registry in `packages/backend/src/services/governance/travelerDataRetention.ts`.
+
 ### Audit and compliance records
 
 | Data category | Archived (cold storage) | Deleted | Implementation |
@@ -52,11 +56,17 @@ The 7-year maximum reflects fiscal/legal record-keeping obligations; records mov
 
 | Stage | Window | Behaviour |
 | --- | --- | --- |
-| Request received | Day 0 | `POST /users/me/deletion-request` creates an auditable `pending` request |
-| Identity verification window | 30 days | Request stays `pending`; user may cancel or confirm |
-| Erasure executed | After 30 days | `DataRetentionService.processDeletionRequests()` marks the request `completed` and downstream erasure of the account's PII proceeds |
-| Request audit record retained | Up to 90 further days | The request row is kept to evidence lawful processing |
-| Permanent deletion | Max 120 days after request | The request record itself is irreversibly deleted |
+| Request received | Day 0 | `POST /users/me/deletion-request` creates an auditable `pending` request; the authenticated wallet proves ownership |
+| Cancellation window | 30 days | Request stays `pending`; the account owner can cancel with `DELETE /users/me/deletion-request` |
+| Erasure executed | After 30 days | `DataRetentionService.processDeletionRequests()` revokes sessions, removes account-only profile, preference, search, biometric, document, and user records, unlinks bookings from the wallet, and marks the request `completed` |
+| Legally required records | As required by law | Booking, passenger, consent, and audit records are retained; booking rows and passenger details are not deleted by account erasure |
+| Request audit record retained | 90 days after completion or cancellation | The processed request row is kept to evidence lawful processing; pending requests are never purged |
+| Permanent deletion | After the audit window | The request record itself is irreversibly deleted |
+
+Contact emails are optional and are separate from wallet identity. A preference
+email is only marked verified after the owner confirms the emailed six-digit
+code; code attempts are bounded, codes expire after 15 minutes, and email
+notification delivery is disabled for unverified addresses.
 
 ### Analytics and session data
 

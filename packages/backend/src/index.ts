@@ -16,28 +16,32 @@ async function startServer() {
       { initWebSocket },
       { initPriceMonitorCron },
       { initSeatHoldExpiryCron },
+      { initSupplierOfferCleanupCron },
+      { initFlightInventoryConsistencyCron },
       { verifyConnectivity },
       contractMonitorModule,
-      contractBookingReconciliationModule,
     ] = await Promise.all([
       import('./app'),
       import('./db/dataSource'),
       import('./websockets/server'),
       import('./jobs/priceMonitor'),
       import('./jobs/seatHoldExpiryJob'),
+      import('./jobs/supplierOfferCleanupJob'),
+      import('./jobs/flightInventoryConsistencyJob'),
       import('./utils/health-check'),
       import('./services/contractMonitor'),
-      import('./jobs/contractBookingReconciliationJob'),
     ]);
 
     await verifyConnectivity();
 
-    const app = createApp();
+    const app = await createApp();
     const server = http.createServer(app);
 
     initWebSocket(server);
     initPriceMonitorCron();
     initSeatHoldExpiryCron();
+    initSupplierOfferCleanupCron();
+    initFlightInventoryConsistencyCron();
 
     const PORT = config.port || 3001;
 
@@ -53,7 +57,6 @@ async function startServer() {
 
         contractMonitorModule.setupDefaultEventListeners();
         contractMonitorModule.contractMonitor.startMonitoring(5000);
-        contractBookingReconciliationModule.initContractBookingReconciliationCron();
 
         const wallets = [
           { address: process.env.OPERATIONAL_WALLET_ADDRESS || '', type: 'operational' },

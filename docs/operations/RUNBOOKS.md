@@ -17,13 +17,7 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 
 ## Specialized Runbooks
 - [Flight Sync On-Call Runbook](./FLIGHT_SYNC_RUNBOOK.md) — what to do when flight sync falls behind.
-- [Flight Provider Failover Runbook](./FLIGHT_PROVIDER_FAILOVER_RUNBOOK.md) — flight search provider chain, failover signals, and remediation (#779).
-- [Dependency Audit Schedule](./DEPENDENCY_AUDIT.md) — weekly npm + cargo audits, runner contract, and remediation workflow (#777).
 - [Contract Deployment Runbook](./CONTRACT_DEPLOYMENT_RUNBOOK.md) — deploying and upgrading Soroban contracts on testnet/mainnet.
-- [Structured JSON Logging](./STRUCTURED_LOGGING.md) — the backend log envelope, `event` naming, redaction rules, and `LOG_FORMAT` (#738).
-- [Staging Seed Runbook](./STAGING_SEED.md) — seeding a staging environment with deterministic fixtures, guards, and reset semantics (#749).
-- [Contracts fmt / clippy Gate](./CONTRACTS_LINT_GATE.md) — the contracts quality gate shared by `make` and CI (#743).
-- [Contract Snapshot Review Policy](./CONTRACT_SNAPSHOT_REVIEW.md) — what a contract upgrade must preserve, and how the upgrade diff is reviewed (#744).
 
 ---
 
@@ -39,7 +33,7 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 **Resolution:**
 - Restart the database or fail over to a replica.
 - Restore connectivity and clear connection backlog.
-- Confirm `SELECT 1` succeeds from the backend host.
+- Confirm `SELECT 1` succeeds from the backend host and `GET /health` returns HTTP 200 with `{"status":"ok","db":"ok"}`. While the database is unavailable, the endpoint returns HTTP 503 with `{"status":"degraded","db":"unavailable"}`.
 - Resume service and monitor.
 
 **Prevention:**
@@ -122,6 +116,10 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 - Check booking service logs and payment gateway behavior.
 - Verify contract and blockchain transaction status.
 - Confirm external inventory or pricing APIs are healthy.
+- If you see many `409 OFFER_UNAVAILABLE` responses in the logs, the upstream
+  supplier (Amadeus or an airline adapter) is reporting flights as unavailable.
+  This is not an application error; it means the offer genuinely expired between
+  search and checkout. See the `OFFER_UNAVAILABLE` section below for details.
 
 **Resolution:**
 - Throttle or pause booking traffic if needed.
@@ -133,6 +131,32 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 - Implement backpressure for upstream services.
 
 **Dashboard:** booking failure rate, payment success, API error rate.
+
+### OFFER_UNAVAILABLE — inventory expired at checkout
+
+**What it means:** A user attempted to book a flight but the supplier (Amadeus
+or an airline adapter) reported the offer as no longer available (seats sold out,
+offer expired, flight cancelled). The backend returns `HTTP 409` with
+`code: "OFFER_UNAVAILABLE"` and `retryable: true`. No booking record is created;
+the original `flightId` is included in the response so the client can send the
+user back to search.
+
+**What to look for in logs:**
+```
+Booking rejected: flight is cancelled  { flightId, flightNumber }
+Booking rejected: supplier reports offer unavailable  { flightId, flightNumber }
+```
+
+**What to do:**
+- A spike in `OFFER_UNAVAILABLE` errors indicates stale cached flight offers
+  or a surge in demand for popular routes. No manual intervention is needed —
+  this is handled cleanly with no dangling booking records.
+- If a specific flight is consistently triggering `OFFER_UNAVAILABLE`, check
+  whether the flight sync service has updated its `status` to `CANCELLED` and
+  whether the UI is caching stale search results.
+
+**No incident action required unless** the rate exceeds expected demand-driven
+spikes or the flight data is not syncing from Amadeus.
 
 ---
 
@@ -209,11 +233,15 @@ These runbooks provide step-by-step procedures for common incidents. Each runboo
 **Resolution:**
 - Fail over to an alternate provider if available.
 - Retry with exponential backoff.
+- Amadeus flight searches degrade to an empty offer list; unavailable flight-status lookups return no status. Do not treat either response as a confirmed absence of inventory or a booking.
+- Stellar RPC transaction preparation/submission returns a retryable HTTP 503 error. Transaction-status polling reports `pending` while the RPC is unavailable; poll again after recovery.
+- Database readiness returns HTTP 503 until a database query succeeds. Email delivery reports failure to its caller and logs the provider error; do not report the message as delivered.
+- After restoring the dependency, retry the relevant request and confirm a successful response before resuming queued operational work.
 - Notify stakeholders and update status pages.
 
 **Prevention:**
-- Monitor external API latency and failure rates.
-- Implement fallback providers and graceful degradation.
+- Monitor supplier, Stellar RPC, database, and email-provider latency and failure rates.
+- Exercise the outage and recovery paths in backend tests.
 
 **Dashboard:** third-party API success rates, request latency.
 

@@ -1,4 +1,5 @@
 import sgMail from "@sendgrid/mail";
+import nodemailer from "nodemailer";
 import { config } from "../config";
 import * as templatesV1 from "../templates/emails/v1";
 
@@ -9,7 +10,7 @@ class EmailService {
     if (config.sendgridApiKey) {
       sgMail.setApiKey(config.sendgridApiKey);
     }
-    this.senderEmail = "noreply@traqora.com"; // Should ideally come from config
+    this.senderEmail = config.emailFrom || "noreply@traqora.com";
   }
 
   public async send(to: string, type: string, data: any) {
@@ -52,6 +53,43 @@ class EmailService {
       );
       throw error;
     }
+  }
+
+  public async sendVerificationCode(to: string, code: string): Promise<void> {
+    const message = {
+      from: this.senderEmail,
+      to,
+      subject: "Verify your Traqora email address",
+      text: `Your Traqora verification code is ${code}. It expires in 15 minutes. If you did not request this, you can ignore this email.`,
+      html: `<p>Your Traqora verification code is <strong>${code}</strong>.</p><p>It expires in 15 minutes. If you did not request this, you can ignore this email.</p>`,
+    };
+
+    if (config.emailProvider === 'sendgrid' && config.sendgridApiKey) {
+      await sgMail.send(message);
+      return;
+    }
+
+    if (
+      config.emailProvider === 'smtp' &&
+      config.smtpHost &&
+      config.smtpUser &&
+      config.smtpPassword
+    ) {
+      const transport = nodemailer.createTransport({
+        host: config.smtpHost,
+        port: config.smtpPort,
+        secure: config.smtpSecure,
+        auth: { user: config.smtpUser, pass: config.smtpPassword },
+      });
+      try {
+        await transport.sendMail(message);
+      } finally {
+        transport.close();
+      }
+      return;
+    }
+
+    throw new Error("Email verification delivery is not configured");
   }
 }
 

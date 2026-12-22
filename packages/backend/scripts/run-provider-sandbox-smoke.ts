@@ -1,9 +1,9 @@
 /**
- * CLI entry for provider sandbox smoke checks (#916).
+ * CLI entry for provider sandbox smoke checks (#916, #1047).
  *
- * Exits 0 when every configured provider authenticates and returns a minimal
- * search payload, or when no providers are configured (skip). Exits 1 on
- * auth/search failure. Secrets are never printed.
+ * Exits 0 when every configured provider authenticates, returns an offer and
+ * prices it, or when no providers are configured (skip). Exits 1 on failure or
+ * when the base URL is not a supplier sandbox. Secrets are never printed.
  */
 import axios from "axios";
 import {
@@ -19,6 +19,8 @@ const http: SmokeHttpClient = async (method, url, init) => {
     headers: init.headers,
     data: init.body,
     timeout: 15000,
+    // A redirect could leave the sandbox host the smoke check has verified.
+    maxRedirects: 0,
     validateStatus: () => true,
   });
   return { status: response.status, data: response.data };

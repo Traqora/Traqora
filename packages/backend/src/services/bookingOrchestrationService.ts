@@ -1,5 +1,4 @@
 import { AppDataSource } from "../db/dataSource";
-import crypto from "crypto";
 import { Booking, BookingStatus } from "../db/entities/Booking";
 import { Flight } from "../db/entities/Flight";
 import { Passenger } from "../db/entities/Passenger";
@@ -7,17 +6,18 @@ import { TravelDocument, DocumentType } from "../db/entities/TravelDocument";
 import { GroupBooking } from "../db/entities/GroupBooking";
 
 import { getTransactionStatus, signAndSubmitCreateBooking } from "./soroban";
-import type { TransactionStatus } from "./soroban";
 import { GroupBookingService } from "./groupBooking";
-import { bookingReferenceForBookingId } from "./bookingReference";
 
 import { logger } from "../utils/logger";
 import { withRetries } from "./retry";
 import { config } from "../config";
-import { BadRequestError, ConflictError } from "../utils/errors";
-import { assertTrustedStablecoin, parseAllowlist } from "./stablecoinIssuerAllowlist";
-import { evaluateProviderReprice } from "./itineraryRepricing";
-import { normalizeTicketNumbers } from "./airlineTicketing";
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+} from "../utils/errors";
 import { FareRulesService, FareClass } from "./fareRulesService";
 import type {
   ChangeFeeQuote,
@@ -29,11 +29,12 @@ import type {
 } from "./fareRulesService";
 import { getWebSocketServer } from "../websockets/server";
 import { executeIdempotentOperation, hashObject } from "./idempotency";
-import { assertCheckoutActionable } from "./checkoutOfferExpiry";
-import { assertPassengerAgeRules, type PassengerAgeInput } from "./passengerAgeRules";
-import { resolveStoredTicketingDeadline } from "./ticketingDeadline";
-import { requireProviderOfferId } from "./providerOfferTracking";
-import { recordSloLatency } from "./metrics";
+import { supplierOfferStore } from "./supplierOfferStore";
+import { evaluateProviderReprice } from "./itineraryRepricing";
+import {
+  buildItinerarySnapshot,
+  SnapshotReprice,
+} from "./itinerarySnapshot";
 
 // ── Booking cancel policy engine (#785) ────────────────────────────────────
 //
@@ -291,6 +292,22 @@ export class BookingOrchestrationService {
   private flightRepo = AppDataSource.getRepository(Flight);
   private passengerRepo = AppDataSource.getRepository(Passenger);
 
+  /**
+   * Optional supplier availability check injected at construction time.
+   * Defaults to a no-op. Tests and future Amadeus wiring can inject a real
+   * check; it must throw InventoryUnavailableError when the offer is gone.
+   */
+  private readonly supplierAvailabilityCheck: (
+    flight: Flight,
+  ) => Promise<void>;
+
+  constructor(
+    supplierAvailabilityCheck?: (flight: Flight) => Promise<void>,
+  ) {
+    this.supplierAvailabilityCheck =
+      supplierAvailabilityCheck ?? ((_flight) => Promise.resolve());
+  }
+
   async createBooking(params: {
     flightId: string;
     passenger: {
@@ -302,39 +319,20 @@ export class BookingOrchestrationService {
     };
     idempotencyKey: string;
     walletAddress?: string;
-    /** Present together, these cap checkout at the earlier expiry (#918). */
-    sessionExpiresAt?: string | Date;
-    offerExpiresAt?: string | Date;
-    now?: string | Date;
-    refreshPath?: string;
-    /** When set, infant and child rules run before a reservation is created (#907). */
-    passengers?: PassengerAgeInput[];
-    /** Provider deadline. Never filled from the departure time (#906). */
-    ticketingDeadline?: string | Date | null;
-    lastTicketingDate?: string | null;
-    lastTicketingDateTime?: string | null;
-    providerOfferId?: string;
-    stablecoin?: { code: string; issuer: string };
-    confirmedProviderPriceCents?: number;
+    /** `offerRef` from search. Offer details are always read from storage. */
+    offerRef?: string;
+    /**
+     * Set true when the traveler has explicitly accepted a repriced total
+     * (#917). Without it, a price delta between offer and flight returns 409
+     * `provider_reprice_requires_confirmation` before any seat is taken.
+     */
     repriceAccepted?: boolean;
-    ticketNumbers?: string[];
   }): Promise<Booking> {
-    const providerOfferId = params.providerOfferId
-      ? requireProviderOfferId(params.providerOfferId)
-      : undefined;
     const requestHash = hashObject({
       flightId: params.flightId,
       passenger: params.passenger,
       walletAddress: params.walletAddress,
-      ...(params.passengers ? { passengers: params.passengers } : {}),
-      ...(params.sessionExpiresAt ? { sessionExpiresAt: params.sessionExpiresAt } : {}),
-      ...(params.offerExpiresAt ? { offerExpiresAt: params.offerExpiresAt } : {}),
-      ...(params.refreshPath ? { refreshPath: params.refreshPath } : {}),
-      ...(params.lastTicketingDate ? { lastTicketingDate: params.lastTicketingDate } : {}),
-      ...(params.lastTicketingDateTime
-        ? { lastTicketingDateTime: params.lastTicketingDateTime }
-        : {}),
-      providerOfferId,
+      ...(params.offerRef && { offerRef: params.offerRef }),
     });
 
     const { result: booking, isCached } = await executeIdempotentOperation(
@@ -350,46 +348,39 @@ export class BookingOrchestrationService {
           if (!flight) throw new Error("Flight not found");
           if (flight.seatsAvailable <= 0) throw new Error("Flight sold out");
 
-          if (params.sessionExpiresAt && params.offerExpiresAt) {
-            assertCheckoutActionable({
-              sessionExpiresAt: params.sessionExpiresAt,
-              offerExpiresAt: params.offerExpiresAt,
-              now: params.now,
-              refreshPath: params.refreshPath ?? `/flights/${flight.id}`,
-            });
-          }
+          // Verified before a seat is taken, so a bad reference holds nothing.
+          // Price equality is enforced by the reprice gate below instead of
+          // requireForFlight, so a delta can be confirmed rather than failed.
+          const offer = params.offerRef
+            ? await supplierOfferStore.requireForFlight(params.offerRef, flight, {
+                enforcePriceMatch: false,
+              })
+            : null;
 
-          if (params.passengers?.length) {
-            assertPassengerAgeRules({
-              passengers: params.passengers,
-              itineraryDeparture: flight.departureTime,
-            });
-          }
-
-          const rawDeadline =
-            params.ticketingDeadline ??
-            params.lastTicketingDateTime ??
-            params.lastTicketingDate;
-          const ticketingDeadline =
-            rawDeadline == null
-              ? null
-              : resolveStoredTicketingDeadline(rawDeadline, flight.departureTime);
-
-          if (params.stablecoin) {
-            const allowlist = parseAllowlist(process.env.STABLECOIN_ALLOWLIST);
-            const trusted = assertTrustedStablecoin(params.stablecoin, allowlist);
-            if (!trusted.ok) {
-              throw new BadRequestError(trusted.message, trusted);
+          // Offer repricing before commitment (#917): when the provider
+          // confirms a different total than the traveler accepted, stop and
+          // require explicit acceptance of the new price.
+          let reprice: SnapshotReprice | null = null;
+          if (offer && offer.priceCents !== flight.priceCents) {
+            const decision = evaluateProviderReprice(offer.priceCents, flight.priceCents);
+            if (
+              decision.action === "require_traveler_confirmation" &&
+              !params.repriceAccepted
+            ) {
+              throw new ConflictError("Provider reprice requires traveler confirmation", {
+                code: decision.reason,
+                acceptedCents: decision.acceptedCents,
+                confirmedCents: decision.confirmedCents,
+                deltaCents: decision.deltaCents,
+                refreshPath: "/api/v1/flights/search",
+              });
             }
-          }
-
-          const confirmedPrice = params.confirmedProviderPriceCents ?? flight.priceCents;
-          const reprice = evaluateProviderReprice(flight.priceCents, confirmedPrice);
-          if (reprice.action === "require_traveler_confirmation" && !params.repriceAccepted) {
-            throw new ConflictError(
-              "Provider price changed; traveler must review and accept the new total before payment capture.",
-              reprice,
-            );
+            reprice = {
+              acceptedCents: offer.priceCents,
+              confirmedCents: flight.priceCents,
+              deltaCents: flight.priceCents - offer.priceCents,
+              travelerAccepted: params.repriceAccepted === true,
+            };
           }
 
           const updated = await this.flightRepo
@@ -405,15 +396,6 @@ export class BookingOrchestrationService {
           const passenger = this.passengerRepo.create(params.passenger);
           await this.passengerRepo.save(passenger);
 
-          const bookingId = crypto.randomUUID();
-          const memoSecret =
-            config.bookingMemoSecret ||
-            config.jwtSecret ||
-            config.stellarSecretKey;
-          const bookingReference = memoSecret
-            ? bookingReferenceForBookingId(bookingId, memoSecret)
-            : undefined;
-
           try {
             const result = await signAndSubmitCreateBooking({
               passenger: passenger.sorobanAddress,
@@ -424,7 +406,6 @@ export class BookingOrchestrationService {
               departureTime: Math.floor(flight.departureTime.getTime() / 1000),
               price: BigInt(flight.priceCents),
               token: config.contracts.token,
-              bookingReference,
             });
 
             const booking = this.bookingRepo.create({
@@ -435,24 +416,20 @@ export class BookingOrchestrationService {
               status: "onchain_submitted",
               amountCents: flight.priceCents,
               sorobanTxHash: result.txHash,
-              providerOfferId: providerOfferId ?? null,
-              sorobanInnerTxHash: result.innerTxHash,
-              sorobanFeeBumpTxHash: result.feeBumpTxHash ?? null,
-              sorobanIsFeeBump: result.isFeeBump,
-              bookingReference: result.bookingReference ?? bookingReference ?? null,
-              ticketingDeadline,
-              ticketNumbers: normalizeTicketNumbers(params.ticketNumbers),
+              ...(offer && {
+                supplierOfferId: offer.id,
+                providerOfferId: offer.providerOfferId,
+              }),
+              itinerarySnapshot: buildItinerarySnapshot({
+                flight,
+                offer,
+                reprice,
+              }) as unknown as Record<string, unknown>,
             });
-            booking.id = bookingId;
 
             const savedBooking = await this.bookingRepo.save(booking);
 
-            this.pollTransactionStatus(
-              savedBooking.id,
-              result.txHash,
-              result.innerTxHash,
-              result.feeBumpTxHash,
-            ).catch(
+            this.pollTransactionStatus(savedBooking.id, result.txHash).catch(
               (err) => {
                 logger.error("Error polling transaction status", {
                   bookingId: savedBooking.id,
@@ -486,27 +463,146 @@ export class BookingOrchestrationService {
     return booking;
   }
 
-  private async pollTransactionStatus(
-    bookingId: string,
-    txHash: string,
-    innerTxHash?: string | null,
-    feeBumpTxHash?: string | null,
-  ) {
+  /**
+   * Create a pending (`awaiting_payment`) booking strictly from a server-verified,
+   * unexpired supplier offer (`offerRef`) and an authenticated traveler wallet (#1089).
+   *
+   * Rejects unauthenticated callers, wallet mismatches, missing/unknown offers,
+   * and expired offers before holding any seat inventory.
+   */
+  async createPendingBookingFromValidatedOffer(params: {
+    flightId: string;
+    passenger: {
+      email: string;
+      firstName: string;
+      lastName: string;
+      phone?: string;
+      sorobanAddress: string;
+    };
+    idempotencyKey: string;
+    walletAddress?: string;
+    offerRef?: string;
+    repriceAccepted?: boolean;
+  }): Promise<Booking> {
+    const authenticatedWallet = params.walletAddress?.trim();
+    if (!authenticatedWallet) {
+      throw new UnauthorizedError("Authenticated traveler wallet is required");
+    }
+    if (params.passenger.sorobanAddress !== authenticatedWallet) {
+      throw new ForbiddenError("Passenger wallet does not match authenticated traveler");
+    }
+    const offerRef = params.offerRef?.trim();
+    if (!offerRef) {
+      throw new BadRequestError("offerRef is required to create a booking from a validated offer");
+    }
+
+    const requestHash = hashObject({
+      flightId: params.flightId,
+      passenger: params.passenger,
+      walletAddress: authenticatedWallet,
+      offerRef,
+      ...(params.repriceAccepted !== undefined && {
+        repriceAccepted: params.repriceAccepted,
+      }),
+    });
+
+    const { result: booking } = await executeIdempotentOperation(
+      {
+        key: params.idempotencyKey,
+        method: "POST",
+        path: "/api/v1/bookings/from-offer",
+        requestHash,
+        execute: async () => {
+          const flight = await this.flightRepo.findOne({
+            where: { id: params.flightId },
+          });
+          if (!flight) throw new NotFoundError("Flight not found");
+          if (flight.seatsAvailable <= 0) throw new ConflictError("Flight sold out");
+
+          // Verify server-side offer existence, unexpired TTL, and flight match
+          // before reserving a seat.
+          const offer = await supplierOfferStore.requireForFlight(offerRef, flight, {
+            enforcePriceMatch: false,
+          });
+
+          let reprice: SnapshotReprice | null = null;
+          if (offer.priceCents !== flight.priceCents) {
+            const decision = evaluateProviderReprice(offer.priceCents, flight.priceCents);
+            if (
+              decision.action === "require_traveler_confirmation" &&
+              !params.repriceAccepted
+            ) {
+              throw new ConflictError("Provider reprice requires traveler confirmation", {
+                code: decision.reason,
+                acceptedCents: decision.acceptedCents,
+                confirmedCents: decision.confirmedCents,
+                deltaCents: decision.deltaCents,
+                refreshPath: "/api/v1/flights/search",
+              });
+            }
+            reprice = {
+              acceptedCents: offer.priceCents,
+              confirmedCents: flight.priceCents,
+              deltaCents: flight.priceCents - offer.priceCents,
+              travelerAccepted: params.repriceAccepted === true,
+            };
+          }
+
+          const updated = await this.flightRepo
+            .createQueryBuilder()
+            .update(Flight)
+            .set({ seatsAvailable: () => "seatsAvailable - 1" })
+            .where("id = :id", { id: flight.id })
+            .andWhere("seatsAvailable > 0")
+            .execute();
+
+          if (!updated.affected) throw new ConflictError("Flight sold out");
+
+          try {
+            const passenger = this.passengerRepo.create(params.passenger);
+            await this.passengerRepo.save(passenger);
+
+            const pendingBooking = this.bookingRepo.create({
+              idempotencyKey: params.idempotencyKey,
+              walletAddress: authenticatedWallet,
+              flight,
+              passenger,
+              status: "awaiting_payment",
+              amountCents: flight.priceCents,
+              supplierOfferId: offer.id,
+              providerOfferId: offer.providerOfferId,
+              itinerarySnapshot: buildItinerarySnapshot({
+                flight,
+                offer,
+                reprice,
+              }) as unknown as Record<string, unknown>,
+            });
+
+            const savedBooking = await this.bookingRepo.save(pendingBooking);
+            return { result: savedBooking, resourceId: savedBooking.id };
+          } catch (error) {
+            await this.flightRepo.increment({ id: flight.id }, "seatsAvailable", 1);
+            throw error;
+          }
+        },
+      },
+      AppDataSource,
+    );
+
+    return booking;
+  }
+
+  private async pollTransactionStatus(bookingId: string, txHash: string) {
     try {
       await withRetries(
         async () => {
-          const status = await getTransactionStatus(txHash, {
-            innerTxHash,
-            feeBumpTxHash,
-          });
+          const status = await getTransactionStatus(txHash);
 
           const booking = await this.bookingRepo.findOne({
             where: { id: bookingId },
             relations: ["flight"],
           });
           if (!booking) return;
-
-          applyTransactionMetadata(booking, status);
 
           if (status.status === "success") {
             booking.status = "confirmed";
@@ -526,7 +622,6 @@ export class BookingOrchestrationService {
                 error: wsError,
               });
             }
-            terminalFailed = false;
           } else if (status.status === "failed") {
             booking.status = "failed";
             booking.lastError = status.error || "Transaction failed";
@@ -553,7 +648,6 @@ export class BookingOrchestrationService {
                 error: wsError,
               });
             }
-            terminalFailed = true;
           } else if (status.status === "pending") {
             throw new Error("Transaction still pending");
           } else if (status.status === "not_found") {
@@ -566,11 +660,7 @@ export class BookingOrchestrationService {
           backoff: true,
         },
       );
-      if (terminalFailed !== undefined) {
-        recordSloLatency("booking", (Date.now() - start) / 1000, terminalFailed);
-      }
     } catch (error: any) {
-      recordSloLatency("booking", (Date.now() - start) / 1000, true);
       logger.error("Max retries reached for booking status polling", {
         bookingId,
         txHash,
@@ -1296,20 +1386,4 @@ function isBookingEditable(status: string): boolean {
     "confirmed",
   ];
   return editableStatuses.includes(status);
-}
-
-/** Copy fee-bump/inner-hash metadata from the resolved status (#923). */
-function applyTransactionMetadata(
-  booking: Booking,
-  status: TransactionStatus,
-): void {
-  if (status.innerTxHash) {
-    booking.sorobanInnerTxHash = status.innerTxHash;
-  }
-  if (status.feeBumpTxHash) {
-    booking.sorobanFeeBumpTxHash = status.feeBumpTxHash;
-  }
-  if (status.isFeeBump !== undefined) {
-    booking.sorobanIsFeeBump = status.isFeeBump;
-  }
 }

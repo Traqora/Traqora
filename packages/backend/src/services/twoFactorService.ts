@@ -1,6 +1,7 @@
 import * as otp from 'otplib';
 import * as QRCode from 'qrcode';
 import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import { Repository } from 'typeorm';
 import { User } from '../db/entities/User';
 
@@ -51,7 +52,7 @@ export class TwoFactorService {
 
     // Store secret and backup codes temporarily (not enabled yet)
     user.twoFactorSecret = secret;
-    user.backupCodes = backupCodes;
+    user.backupCodes = await Promise.all(backupCodes.map((code) => bcrypt.hash(code, 10)));
     user.twoFactorEnabled = false; // Not enabled until verified
     await this.userRepository.save(user);
 
@@ -117,7 +118,13 @@ export class TwoFactorService {
       throw new Error('2FA not enabled for this user');
     }
 
-    const codeIndex = user.backupCodes.indexOf(code);
+    let codeIndex = -1;
+    for (let index = 0; index < user.backupCodes.length; index++) {
+      if (await bcrypt.compare(code, user.backupCodes[index])) {
+        codeIndex = index;
+        break;
+      }
+    }
     if (codeIndex === -1) {
       throw new Error('Invalid backup code');
     }
@@ -167,7 +174,7 @@ export class TwoFactorService {
     }
 
     const newBackupCodes = this.generateBackupCodes();
-    user.backupCodes = newBackupCodes;
+    user.backupCodes = await Promise.all(newBackupCodes.map((code) => bcrypt.hash(code, 10)));
     await this.userRepository.save(user);
 
     return newBackupCodes;

@@ -75,6 +75,16 @@ This guide provides a structured approach for troubleshooting production issues 
 - Resolution: Retry payments, clear stale requests, or fail over to alternate provider.
 - Prevention: Monitor timeout thresholds and queue lengths.
 
+### Booking Checkout — Offer No Longer Available (OFFER_UNAVAILABLE)
+- Symptom: clients receive `HTTP 409` with `code: "OFFER_UNAVAILABLE"` at checkout.
+- Diagnosis: The supplier (Amadeus or airline adapter) reported the flight as unavailable.
+  Look for log entries `Booking rejected: flight is cancelled` or
+  `Booking rejected: supplier reports offer unavailable`. No booking record is created.
+- Resolution: No application fix needed. The client should redirect the user to flight search
+  to pick a fresh offer. The `flightId` in the error response body identifies the stale offer.
+- Prevention: Keep flight sync up to date so `CANCELLED` status propagates quickly from
+  Amadeus to the local database, reducing the window where users see stale search results.
+
 ## Escalation Guidance
 - If the issue is unresolved within the first 15 minutes, escalate to the next on-call engineer.
 - For SEV1 and SEV2 incidents, notify operations manager and stakeholders immediately.

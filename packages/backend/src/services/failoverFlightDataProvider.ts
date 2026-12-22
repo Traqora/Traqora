@@ -18,8 +18,11 @@
  *   Outputs: the first provider's successful Flight[] result.
  *   Error cases:
  *     - every provider fails → FlightProviderUnavailableError carrying the
- *       per-attempt record (provider name, latency, error). The HTTP layer
- *       surfaces it as a 500; the message names every provider tried.
+ *       per-attempt record (provider name, latency, error). The message names
+ *       every provider tried and is for logs; the HTTP layer responds with
+ *       `supplierError`, which is client-safe (#1043).
+ *     - the caller aborted → SupplierError(SUPPLIER_REQUEST_CANCELLED) and no
+ *       further provider is tried (#1045)
  *     - an empty provider list → constructed as invalid and throws
  *       FlightProviderUnavailableError immediately on use (defensive; the
  *       default factory never produces one).
@@ -39,7 +42,8 @@ import {
   FlightPagination,
   FlightSearchCriteria,
 } from '../types/flight';
-import { OffchainFlightDataProvider } from './offchainFlightDataProvider';
+import { FlightSearchOptions, OffchainFlightDataProvider } from './offchainFlightDataProvider';
+import { SupplierError } from './supplier/supplierErrors';
 
 export interface NamedFlightDataProvider {
   /** Stable identifier used in logs and error messages (e.g. "repository"). */
@@ -54,22 +58,12 @@ export interface FailoverAttempt {
   error?: string;
 }
 
-export interface ProviderResultSummary {
-  /** False when at least one provider failed and another returned results. */
-  complete: boolean;
-  succeeded: number;
-  failed: number;
-}
-
-export interface CollectedFlightSearch {
-  flights: Flight[];
-  provider_results: ProviderResultSummary;
-}
-
 export class FlightProviderUnavailableError extends Error {
   readonly attempts: FailoverAttempt[];
+  /** What to tell the client: the last supplier failure, or a generic outage. */
+  readonly supplierError: SupplierError;
 
-  constructor(attempts: FailoverAttempt[]) {
+  constructor(attempts: FailoverAttempt[], supplierError?: SupplierError) {
     const tried = attempts.map((a) => a.provider).join(', ');
     const lastError = attempts[attempts.length - 1]?.error;
     super(
@@ -78,6 +72,7 @@ export class FlightProviderUnavailableError extends Error {
     );
     this.name = 'FlightProviderUnavailableError';
     this.attempts = attempts;
+    this.supplierError = supplierError ?? new SupplierError('SUPPLIER_UNAVAILABLE');
   }
 }
 
@@ -91,17 +86,23 @@ export class FailoverFlightDataProvider implements OffchainFlightDataProvider {
   async search(
     criteria: FlightSearchCriteria,
     pagination: FlightPagination,
+    options: FlightSearchOptions = {},
   ): Promise<Flight[]> {
     if (this.providers.length === 0) {
       throw new FlightProviderUnavailableError([]);
     }
 
     const attempts: FailoverAttempt[] = [];
+    let supplierError: SupplierError | undefined;
 
     for (const { name, provider } of this.providers) {
+      if (options.signal?.aborted) {
+        throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+      }
+
       const startedAt = Date.now();
       try {
-        const flights = await provider.search(criteria, pagination);
+        const flights = await provider.search(criteria, pagination, options);
         const latencyMs = Date.now() - startedAt;
         attempts.push({ provider: name, succeeded: true, latencyMs });
         if (attempts.length > 1) {
@@ -115,6 +116,12 @@ export class FailoverFlightDataProvider implements OffchainFlightDataProvider {
         }
         return flights;
       } catch (error) {
+        if (options.signal?.aborted) {
+          throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+        }
+        if (error instanceof SupplierError) {
+          supplierError = error;
+        }
         const latencyMs = Date.now() - startedAt;
         const message = error instanceof Error ? error.message : String(error);
         attempts.push({
@@ -131,90 +138,6 @@ export class FailoverFlightDataProvider implements OffchainFlightDataProvider {
       }
     }
 
-    throw new FlightProviderUnavailableError(attempts);
+    throw new FlightProviderUnavailableError(attempts, supplierError);
   }
-
-  /**
-   * Asks every provider and keeps the flights that came back.
-   * A mix of success and failure is a partial result: usable flights are
-   * returned with counts only. Upstream error text is redacted before it is
-   * logged or attached to a total-failure error, and it is never returned to
-   * the caller of a partial result.
-   */
-  async searchAll(
-    criteria: FlightSearchCriteria,
-    pagination: FlightPagination,
-  ): Promise<CollectedFlightSearch> {
-    if (this.providers.length === 0) {
-      throw new FlightProviderUnavailableError([]);
-    }
-
-    const flights: Flight[] = [];
-    const seen = new Set<string>();
-    const attempts: FailoverAttempt[] = [];
-    let succeeded = 0;
-    let failed = 0;
-
-    for (const { name, provider } of this.providers) {
-      const startedAt = Date.now();
-      try {
-        const result = await provider.search(criteria, pagination);
-        const latencyMs = Date.now() - startedAt;
-        succeeded += 1;
-        attempts.push({ provider: name, succeeded: true, latencyMs });
-        for (const flight of result) {
-          if (seen.has(flight.id)) continue;
-          seen.add(flight.id);
-          flights.push(flight);
-        }
-      } catch (error) {
-        const latencyMs = Date.now() - startedAt;
-        const raw = error instanceof Error ? error.message : String(error);
-        const safeError = redactProviderSecrets(raw);
-        failed += 1;
-        attempts.push({
-          provider: name,
-          succeeded: false,
-          latencyMs,
-          error: safeError,
-        });
-        logger.warn('Flight provider failed during partial search (#913)', {
-          provider: name,
-          latencyMs,
-          error: safeError,
-        });
-      }
-    }
-
-    if (succeeded === 0) {
-      throw new FlightProviderUnavailableError(attempts);
-    }
-
-    return {
-      flights,
-      provider_results: {
-        complete: failed === 0,
-        succeeded,
-        failed,
-      },
-    };
-  }
-}
-
-const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
-  { pattern: /bearer\s+\S+/gi, replacement: 'bearer [redacted]' },
-  {
-    pattern: /\b(api[_-]?key|client[_-]?secret|password|token|authorization|secret)\b\s*[:=]\s*\S+/gi,
-    replacement: '$1=[redacted]',
-  },
-  { pattern: /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9]+\b/g, replacement: '[redacted]' },
-  { pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, replacement: '[redacted]' },
-];
-
-/** Strip credentials and tokens from an upstream provider error. */
-export function redactProviderSecrets(message: string): string {
-  return SECRET_PATTERNS.reduce(
-    (current, { pattern, replacement }) => current.replace(pattern, replacement),
-    message,
-  );
 }

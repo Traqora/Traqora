@@ -12,6 +12,8 @@
 
 import { FlightSearchService } from './flightSearchService';
 import { EnrichedFlight, FlightSearchCriteria } from '../types/flight';
+import { FlightSearchOptions } from './offchainFlightDataProvider';
+import { assertValidItinerarySegments } from './itinerarySegments';
 import { logger } from '../utils/logger';
 
 export const MAX_SEGMENTS = 5;
@@ -89,13 +91,20 @@ export class FlexibleSearchService {
    * Search for a multi-city itinerary by executing one search per segment
    * and assembling the results into a single itinerary object.
    */
-  async searchMultiCity(criteria: MultiCitySearchCriteria): Promise<MultiCityItinerary> {
+  async searchMultiCity(
+    criteria: MultiCitySearchCriteria,
+    options: FlightSearchOptions = {},
+  ): Promise<MultiCityItinerary> {
     if (criteria.segments.length < 2) {
       throw new Error('Multi-city search requires at least 2 segments');
     }
     if (criteria.segments.length > MAX_SEGMENTS) {
       throw new Error(`Multi-city search supports at most ${MAX_SEGMENTS} segments`);
     }
+
+    // Reject malformed segments up front: bad airports, impossible dates,
+    // or a leg that departs before the previous one arrives.
+    assertValidItinerarySegments(criteria.segments, 'search');
 
     logger.debug('flexible_search: multi-city query', { segmentCount: criteria.segments.length });
 
@@ -112,11 +121,12 @@ export class FlexibleSearchService {
         };
 
         try {
-          const response = await this.flightSearch.searchFlights(searchCriteria);
+          const response = await this.flightSearch.searchFlights(searchCriteria, options);
           const flights   = response.data;
           const bestFlight = flights.length > 0 ? flights[0] : null;
           return { segment, flights, bestFlight };
         } catch (err) {
+          if (options.signal?.aborted) throw err;
           logger.warn('flexible_search: segment search failed', { segment, err });
           return { segment, flights: [], bestFlight: null };
         }

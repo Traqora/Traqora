@@ -5,10 +5,10 @@ import { NotificationLog } from "../db/entities/NotificationLog";
 import { emailService } from "../services/EmailService";
 import { smsService } from "../services/SMSService";
 import { pushNotificationService } from "../services/PushNotificationService";
+import type { PushNotificationType } from "../services/PushNotificationService";
 import { logger } from "../utils/logger";
 import { createJobLogger } from "./jobLogger";
 import { deadLetterQueue } from "./deadLetterQueue";
-import { purgePushToken } from "../services/pushTokenLifecycle";
 
 /**
  * Check whether a "sent" log entry already exists for this idempotency key +
@@ -58,6 +58,7 @@ export const setupNotificationWorker = () => {
     if (
       targetChannels.includes("email") &&
       userPref.emailEnabled &&
+      userPref.emailVerified &&
       userPref.email
     ) {
       if (await isDuplicateDelivery(logRepo, userId, type, "email", idempotencyKey)) {
@@ -65,7 +66,7 @@ export const setupNotificationWorker = () => {
         results.push({ channel: "email", status: "skipped_duplicate" });
       } else {
         try {
-          await emailService.send(userPref.email, type, data);
+          await emailService.sendTemplate(userPref.email, type, data);
           const entry = logRepo.create({
             userId,
             channel: "email",
@@ -109,7 +110,7 @@ export const setupNotificationWorker = () => {
         results.push({ channel: "sms", status: "skipped_duplicate" });
       } else {
         try {
-          await smsService.send(userPref.phoneNumber, type, data);
+          await smsService.sendSMS(userPref.phoneNumber, `${type}: ${JSON.stringify(data)}`, userId);
           const entry = logRepo.create({
             userId,
             channel: "sms",
@@ -139,10 +140,6 @@ export const setupNotificationWorker = () => {
     }
 
     // Push
-    if (
-      targetChannels.includes("push") &&
-      userPref.pushEnabled &&
-      userPref.fcmToken
     const pushPreferenceEnabled =
       type === "booking"
         ? userPref.pushBookingEnabled
@@ -164,26 +161,17 @@ export const setupNotificationWorker = () => {
         results.push({ channel: "push", status: "skipped_duplicate" });
       } else {
         try {
-          const delivery = await pushNotificationService.sendPush(userId, type, {
-            data: data as Record<string, string> | undefined,
-          });
-
-          if (delivery.transientlyFailed > 0) {
-            throw new Error(`Push provider transiently rejected ${delivery.transientlyFailed} delivery(ies)`);
-          }
-
-          if (delivery.permanentlyFailed > 0) {
-            purgePushToken(userPref, userPref.fcmToken);
-            await userPrefRepo.save(userPref);
-          }
-
           const pushType =
             type === "promotional"
               ? "marketing"
               : type === "flight_status_shared"
                 ? "flight_status"
                 : type;
-          const delivery = await pushNotificationService.sendTypedPush(userId, pushType, data);
+          const delivery = await pushNotificationService.sendTypedPush(
+            userId,
+            pushType as PushNotificationType,
+            data,
+          );
           if (delivery.failed > 0) {
             throw new Error(`Push delivery failed for ${delivery.failed} device(s)`);
           }
@@ -219,9 +207,7 @@ export const setupNotificationWorker = () => {
     // re-sent, so only genuinely failed channels drive a Bull retry.
     const failures = results.filter((r) => r.status === "error");
     if (failures.length > 0) {
-      const error = new Error(`Failed to send notification via ${failures.map((failure) => failure.channel).join(", ")}`);
-      log.fail({ step: "deliver", error: error.message, channels: results });
-      throw error;
+      log.step("deliver", { outcome: "failure", channels: results });
     }
     log.complete({ channels: results });
     return results;
