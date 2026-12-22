@@ -1,19 +1,26 @@
 /**
- * Credential-safe airline-provider sandbox smoke checks (#916).
+ * Credential-safe airline-provider sandbox smoke checks (#916, #1047).
  *
- * Validates authentication and a minimal search response for each configured
- * provider before deployment promotion. Secrets are never logged.
+ * Validates authentication, a minimal search and an offer lookup for each
+ * configured provider before deployment promotion. Secrets are never logged.
+ *
+ * No booking side effects: requests go only to the known sandbox hosts below,
+ * and only to the token, search and pricing endpoints. Pricing re-quotes an
+ * offer; it does not hold inventory or create an order.
  *
  * Expected behavior
  * -----------------
  * - Unconfigured providers are skipped (`skipped: true`).
- * - Configured providers authenticate, then run a one-offer search.
- * - Success requires a 2xx auth response and a search payload with `data`.
+ * - Configured providers authenticate, run a one-offer search, then look up the
+ *   returned offer through the pricing endpoint.
+ * - Success requires a 2xx auth response, at least one offer with an id, and a
+ *   priced offer in the lookup response.
  *
  * Failure / retry cases
  * ---------------------
+ * - A non-sandbox base URL fails before any request, so credentials are not sent.
  * - Auth 4xx/5xx or network errors fail the provider.
- * - Transient search failures retry once, then fail.
+ * - Search and lookup failures each retry once, then fail.
  * - Logs include provider name and status only — never client secrets or tokens.
  */
 
@@ -33,6 +40,7 @@ export interface ProviderSmokeResult {
   success: boolean;
   authenticated?: boolean;
   searchOk?: boolean;
+  lookupOk?: boolean;
   attempts: number;
   error?: string;
 }
@@ -51,14 +59,32 @@ export type SmokeHttpClient = (
   },
 ) => Promise<HttpResponse>;
 
+const SANDBOX_HOSTS = new Set(["test.api.amadeus.com"]);
 const DEFAULT_SEARCH_PATH = "/v2/shopping/flight-offers";
-const DEFAULT_SEARCH_PARAMS = {
-  originLocationCode: "JFK",
-  destinationLocationCode: "LAX",
-  departureDate: "2026-11-15",
-  adults: "1",
-  max: "1",
-};
+const OFFER_LOOKUP_PATH = "/v1/shopping/flight-offers/pricing";
+const SEARCH_LEAD_DAYS = 30;
+
+/** Dated relative to today, because suppliers reject departures in the past. */
+function defaultSearchParams(now: Date = new Date()): Record<string, string> {
+  const departure = new Date(now.getTime() + SEARCH_LEAD_DAYS * 24 * 60 * 60 * 1000);
+  return {
+    originLocationCode: "JFK",
+    destinationLocationCode: "LAX",
+    departureDate: departure.toISOString().slice(0, 10),
+    adults: "1",
+    max: "1",
+  };
+}
+
+/** True only for an https URL on a known supplier sandbox host. */
+export function isSandboxUrl(baseUrl: string): boolean {
+  try {
+    const { protocol, host } = new URL(baseUrl);
+    return protocol === "https:" && SANDBOX_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
 
 function redactError(message: string, secretValues: string[]): string {
   let out = message;
@@ -74,10 +100,23 @@ function extractAccessToken(data: unknown): string | null {
   return typeof token === "string" && token.length > 0 ? token : null;
 }
 
-function searchLooksValid(data: unknown): boolean {
-  if (!data || typeof data !== "object") return false;
-  const payload = data as { data?: unknown };
-  return Array.isArray(payload.data);
+interface SearchPayload {
+  data?: { id?: unknown }[];
+}
+
+interface LookupPayload {
+  data?: { flightOffers?: { price?: { grandTotal?: unknown } }[] };
+}
+
+function firstOffer(data: unknown): { id?: unknown } | null {
+  const offers = (data as SearchPayload | null | undefined)?.data;
+  const offer = Array.isArray(offers) ? offers[0] : undefined;
+  return offer && typeof offer.id === "string" && offer.id ? offer : null;
+}
+
+function lookupLooksValid(data: unknown): boolean {
+  const offers = (data as LookupPayload | null | undefined)?.data?.flightOffers;
+  return Array.isArray(offers) && Number(offers[0]?.price?.grandTotal) > 0;
 }
 
 export function isProviderConfigured(config: ProviderSandboxConfig): boolean {
@@ -97,6 +136,17 @@ export async function smokeCheckProvider(
       skipped: true,
       success: true,
       attempts: 0,
+    };
+  }
+
+  if (!isSandboxUrl(config.baseUrl)) {
+    log({ provider: config.name, event: "refused", reason: "not_a_sandbox_url" });
+    return {
+      provider: config.name,
+      skipped: false,
+      success: false,
+      attempts: 0,
+      error: "Base URL is not a known supplier sandbox",
     };
   }
 
@@ -131,51 +181,84 @@ export async function smokeCheckProvider(
 
     secrets.push(accessToken);
     const searchPath = config.searchPath || DEFAULT_SEARCH_PATH;
-    const params = new URLSearchParams(config.searchParams || DEFAULT_SEARCH_PARAMS);
-    const searchUrl = `${config.baseUrl.replace(/\/$/, "")}${searchPath}?${params.toString()}`;
+    const params = new URLSearchParams(config.searchParams || defaultSearchParams());
+    const baseUrl = config.baseUrl.replace(/\/$/, "");
+    const authorization = { Authorization: `Bearer ${accessToken}` };
 
-    let search: HttpResponse | null = null;
-    let lastError: string | undefined;
-    for (let retry = 0; retry < 2; retry += 1) {
-      attempts += 1;
-      try {
-        search = await http("GET", searchUrl, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        if (search.status >= 200 && search.status < 300 && searchLooksValid(search.data)) {
-          log({
-            provider: config.name,
-            event: "ok",
-            status: search.status,
-          });
-          return {
-            provider: config.name,
-            skipped: false,
-            success: true,
-            authenticated: true,
-            searchOk: true,
-            attempts,
-          };
+    /** Run one read, retrying once. Returns the accepted value or the last error. */
+    const read = async <T>(
+      label: string,
+      request: () => Promise<HttpResponse>,
+      accept: (data: unknown) => T | null,
+    ): Promise<{ value: T } | { error: string }> => {
+      let error = "";
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        attempts += 1;
+        try {
+          const response = await request();
+          const ok = response.status >= 200 && response.status < 300;
+          const value = ok ? accept(response.data) : null;
+          if (value) return { value };
+          error = ok
+            ? `${label} returned no usable offer`
+            : `${label} failed with status ${response.status}`;
+        } catch (err) {
+          error = redactError(err instanceof Error ? err.message : String(err), secrets);
         }
-        lastError = `Search failed with status ${search.status}`;
-      } catch (err) {
-        lastError = redactError(err instanceof Error ? err.message : String(err), secrets);
       }
+      return { error };
+    };
+
+    const search = await read(
+      "Search",
+      () => http("GET", `${baseUrl}${searchPath}?${params.toString()}`, { headers: authorization }),
+      firstOffer,
+    );
+    if ("error" in search) {
+      log({ provider: config.name, event: "search_failed", error: search.error });
+      return {
+        provider: config.name,
+        skipped: false,
+        success: false,
+        authenticated: true,
+        searchOk: false,
+        attempts,
+        error: search.error,
+      };
     }
 
+    const lookup = await read(
+      "Offer lookup",
+      () =>
+        http("POST", `${baseUrl}${OFFER_LOOKUP_PATH}`, {
+          headers: {
+            ...authorization,
+            "Content-Type": "application/json",
+            // Amadeus documents this POST as a read and expects the override.
+            "X-HTTP-Method-Override": "GET",
+          },
+          body: JSON.stringify({
+            data: { type: "flight-offers-pricing", flightOffers: [search.value] },
+          }),
+        }),
+      (data) => lookupLooksValid(data) || null,
+    );
+    const lookupOk = !("error" in lookup);
+    const error = "error" in lookup ? lookup.error : undefined;
     log({
       provider: config.name,
-      event: "search_failed",
-      error: lastError,
+      event: lookupOk ? "ok" : "offer_lookup_failed",
+      ...(error && { error }),
     });
     return {
       provider: config.name,
       skipped: false,
-      success: false,
+      success: lookupOk,
       authenticated: true,
-      searchOk: false,
+      searchOk: true,
+      lookupOk,
       attempts,
-      error: lastError,
+      ...(error && { error }),
     };
   } catch (err) {
     const error = redactError(err instanceof Error ? err.message : String(err), secrets);

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import { Keypair } from '@stellar/stellar-sdk';
 import { Redis } from 'ioredis';
 import { DataSource, Repository } from 'typeorm';
 import { User } from '../db/entities/User';
@@ -19,6 +20,7 @@ interface VerifyResponse {
     expiresIn: number;
     walletAddress: string;
     walletType: string;
+    accountCreated?: boolean;
 }
 
 export interface BiometricCredentialInfo {
@@ -126,20 +128,33 @@ export class AuthService {
      * Start the auth challenge by generating a nonce for the wallet address.
      */
     async generateChallenge(walletAddress: string): Promise<ChallengeResponse> {
-        // Minimal validation to assure it stringifies correctly (full stellar validation can be done via stellar-sdk Keypair)
-        if (!walletAddress || !walletAddress.startsWith('G') || walletAddress.length !== 56) {
+        try {
+            Keypair.fromPublicKey(walletAddress);
+        } catch {
             throw new Error('Invalid Stellar public key');
         }
 
         const nonce = crypto.randomBytes(32).toString('hex');
         const expiresIn = config.nonceExpirySeconds;
+        const domain = new URL(config.corsOrigin.split(',')[0].trim()).host;
+        const issuedAt = new Date();
+        const expiresAt = new Date(issuedAt.getTime() + expiresIn * 1000);
+        const message = [
+            'Traqora wallet sign-in',
+            `Domain: ${domain}`,
+            `Wallet: ${walletAddress}`,
+            `Network: ${config.stellarNetwork}`,
+            `Nonce: ${nonce}`,
+            `Issued At: ${issuedAt.toISOString()}`,
+            `Expiration Time: ${expiresAt.toISOString()}`,
+        ].join('\n');
 
-        await this.redis.set(`auth:nonce:${walletAddress}`, nonce, 'EX', expiresIn);
+        await this.redis.set(`auth:nonce:${walletAddress}`, message, 'EX', expiresIn);
 
         return {
             nonce,
             expiresIn,
-            message: `Sign this message to authenticate with Traqora: ${nonce}`,
+            message,
         };
     }
 
@@ -151,19 +166,18 @@ export class AuthService {
         signature: string,
         walletType: 'freighter' | 'albedo' | 'rabet'
     ): Promise<VerifyResponse> {
-        const nonce = await this.redis.get(`auth:nonce:${walletAddress}`);
-        if (!nonce) {
+        const message = await this.redis.get(`auth:nonce:${walletAddress}`);
+        if (!message) {
             throw new Error('Nonce missing or expired');
         }
 
-        const message = `Sign this message to authenticate with Traqora: ${nonce}`;
         const adapter = WalletAuthFactory.getAdapter(walletType);
 
         // Some adapters need networkPassphrase for strict XDR checking
         let networkPassphrase = '';
-        if (config.stellarNetwork === 'testnet') {
+        if (config.stellarNetwork === 'testnet' || config.stellarNetwork === 'standalone') {
             networkPassphrase = 'Test SDF Network ; September 2015';
-        } else if (config.stellarNetwork === 'mainnet') {
+        } else if (config.stellarNetwork === 'mainnet' || config.stellarNetwork === 'production') {
             networkPassphrase = 'Public Global Stellar Network ; September 2015';
         }
 
@@ -178,7 +192,9 @@ export class AuthService {
 
         // Upsert User
         let user = await this.userRepository.findOne({ where: { walletAddress } });
+        let accountCreated = false;
         if (!user) {
+            accountCreated = true;
             user = this.userRepository.create({
                 walletAddress,
                 walletType,
@@ -188,14 +204,25 @@ export class AuthService {
         } else {
             user.lastLoginAt = new Date();
         }
-        await this.userRepository.save(user);
+        try {
+            await this.userRepository.save(user);
+        } catch (error: any) {
+            const databaseCode = error?.code ?? error?.driverError?.code;
+            if (databaseCode === '23505' || databaseCode === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+                throw new Error('WALLET_BINDING_CONFLICT');
+            }
+            throw error;
+        }
 
         // Check if 2FA is enabled
         if (user.twoFactorEnabled) {
             throw new Error('TWO_FACTOR_REQUIRED');
         }
 
-        return this.issueTokens(walletAddress, walletType);
+        return {
+            ...(await this.issueTokens(walletAddress, walletType)),
+            accountCreated,
+        };
     }
 
     /*

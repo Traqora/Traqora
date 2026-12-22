@@ -106,6 +106,66 @@ describe('buildWalletTransactionSummary (#936)', () => {
       }),
     ).toThrow(TransactionSummaryError);
   });
+
+  it('includes payment asset, amount, exchange-rate timestamp, and network fee (#1086)', () => {
+    const summary = buildWalletTransactionSummary({
+      unsignedXdr: createBookingXdr(),
+      networkPassphrase: Networks.TESTNET,
+      paymentConversion: {
+        asset: 'usdc',
+        amount: '450.00',
+        quoteCurrency: 'USD',
+        quoteAmount: '450.00',
+        exchangeRate: '1.00',
+        exchangeRateTimestamp: '2026-12-17T18:00:00.000Z',
+      },
+      simulation: {
+        status: 'success',
+        minResourceFee: '5000',
+      },
+    });
+
+    expect(summary.paymentConversion).toEqual({
+      asset: 'USDC',
+      assetIssuer: null,
+      amount: '450.00',
+      quoteCurrency: 'USD',
+      quoteAmount: '450.00',
+      exchangeRate: '1.00',
+      exchangeRateTimestamp: '2026-12-17T18:00:00.000Z',
+    });
+    const rendered = summary.summaryLines.join('\n');
+    expect(rendered).toContain('Payment amount: 450.00 USDC');
+    expect(rendered).toContain('Exchange rate: 1 USD = 1.00 USDC');
+    expect(rendered).toContain('Exchange rate timestamp: 2026-12-17T18:00:00.000Z');
+    expect(rendered).toContain('Estimated network fee: 0.00051 XLM');
+  });
+
+  it('rejects malformed payment conversion details without prompting wallet (#1086)', () => {
+    expect(() =>
+      buildWalletTransactionSummary({
+        unsignedXdr: createBookingXdr(),
+        networkPassphrase: Networks.TESTNET,
+        paymentConversion: {
+          asset: 'USDC',
+          amount: -10,
+          exchangeRateTimestamp: '2026-12-17T18:00:00Z',
+        },
+      }),
+    ).toThrow(TransactionSummaryError);
+
+    expect(() =>
+      buildWalletTransactionSummary({
+        unsignedXdr: createBookingXdr(),
+        networkPassphrase: Networks.TESTNET,
+        paymentConversion: {
+          asset: 'USDC',
+          amount: '100',
+          exchangeRateTimestamp: 'not-a-timestamp',
+        },
+      }),
+    ).toThrow(TransactionSummaryError);
+  });
 });
 
 describe('wallet transaction helpers', () => {

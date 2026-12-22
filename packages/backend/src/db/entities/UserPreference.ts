@@ -24,7 +24,25 @@ export class UserPreference {
   pushEnabled: boolean;
 
   @Column({ nullable: true })
-  email: string;
+  email: string | null;
+
+  @Column({ type: "boolean", default: false })
+  emailVerified: boolean;
+
+  @Column({ type: "varchar", length: 320, nullable: true })
+  pendingEmail: string | null;
+
+  @Column({ type: "varchar", length: 64, nullable: true })
+  emailVerificationTokenHash: string | null;
+
+  @Column({ type: "integer", default: 0 })
+  emailVerificationAttempts: number;
+
+  @Column({ type: process.env.NODE_ENV === "test" ? "datetime" : "timestamptz", nullable: true })
+  emailVerificationRequestedAt: Date | null;
+
+  @Column({ type: process.env.NODE_ENV === "test" ? "datetime" : "timestamptz", nullable: true })
+  emailVerificationExpiresAt: Date | null;
 
   @Column({ nullable: true })
   phoneNumber: string;

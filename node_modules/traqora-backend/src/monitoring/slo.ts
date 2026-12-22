@@ -30,7 +30,7 @@ export async function sloMeasure<T>(operation: SloOperation, fn: () => Promise<T
     recordSloLatency(operation, (Date.now() - start) / 1000);
     return result;
   } catch (error) {
-    recordSloLatency(operation, (Date.now() - start) / 1000);
+    recordSloLatency(operation, (Date.now() - start) / 1000, false);
     throw error;
   }
 }

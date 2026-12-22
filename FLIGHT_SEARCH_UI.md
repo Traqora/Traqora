@@ -8,7 +8,7 @@ Built a comprehensive flight search interface for the Traqora Next.js applicatio
 ### 1. Search Form & Flexible Date Search (`/components/flight-search/search-form.tsx`, `/components/flight-search/date-flex-search.tsx`)
 - **Date-Flex Search**: Allows operators and travelers to search flights within a flexibility window (+/- 1, 3, or 7 days) around a target departure date.
 - **Input Validation**: Automatically trims and uppercases airport codes, blocks identical origin/destination queries, and validates date formats.
-- **Origin/Destination Input**: 3-letter airport code validation with autocomplete suggestions
+- **Origin/Destination Input**: Autocomplete from the canonical airport registry; only known, distinct airport codes can be submitted
 - **Date Selection**: Departure and optional return date pickers with validation
 - **Passenger Count**: Dropdown selector (1-9 passengers)
 - **Cabin Class**: Economy, Premium Economy, Business, First Class options
@@ -58,6 +58,9 @@ Built a comprehensive flight search interface for the Traqora Next.js applicatio
 - **Error Handling**: Custom ApiError class with status codes
 - **Parameter Validation**: Type-safe search parameters
 - **Response Typing**: Strongly typed API responses
+- **Time display**: `departure_time` and `arrival_time` are UTC instants; search
+  results also include airport-local display strings and IANA time-zone IDs
+  resolved from the validated airport registry.
 
 ### 7. UI Components
 - **Form Components**: React Hook Form integration with validation

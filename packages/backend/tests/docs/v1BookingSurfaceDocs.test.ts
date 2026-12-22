@@ -17,6 +17,8 @@ const README = 'README.md';
 const CLIENT_DOC = 'packages/client/docs/V1_BOOKING_DETAIL_CONTRACT.md';
 const BACKEND_DOC = 'packages/backend/docs/CANCELLATION_ELIGIBILITY.md';
 const LIFECYCLE_DOC = 'packages/backend/docs/booking-lifecycle-contract.md';
+const PRODUCT_SCOPE_DOC = 'docs/V1_PRODUCT_SCOPE.md';
+const STATE_MACHINE_DOC = 'docs/V1_BOOKING_STATE_MACHINE.md';
 
 describe('v1 booking surface documentation (issues #1145, #1146 and #1148)', () => {
   it.each([README, CLIENT_DOC, BACKEND_DOC, LIFECYCLE_DOC])(
@@ -78,5 +80,44 @@ describe('v1 booking surface documentation (issues #1145, #1146 and #1148)', () 
 
     expect(missingText(clientDoc, ['../../backend/docs/CANCELLATION_ELIGIBILITY.md'])).toEqual([]);
     expect(missingText(backendDoc, ['../../client/docs/V1_BOOKING_DETAIL_CONTRACT.md'])).toEqual([]);
+  });
+
+  it('documents every persisted booking state, traveler/operator roles, and v1 exclusions', () => {
+    const stateMachine = readRepoFile(STATE_MACHINE_DOC);
+    const productScope = readRepoFile(PRODUCT_SCOPE_DOC);
+    const bookingEntity = readRepoFile('packages/backend/src/db/entities/Booking.ts');
+    const statusUnion = bookingEntity.match(/export type BookingStatus =([\s\S]*?);/);
+    expect(statusUnion).not.toBeNull();
+    const statuses = [...statusUnion![1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
+
+    expect(missingText(stateMachine, statuses)).toEqual([]);
+    expect(missingText(stateMachine, [
+      'Transitions and Actors',
+      'terminal behavior',
+      'payment_intent',
+      'Soroban poller',
+      'idempotent',
+      'payment timeout',
+      'not_found',
+      'Non-refundable cancellation',
+    ])).toEqual([]);
+    expect(missingText(productScope, [
+      'Traveler',
+      'Support (`support`)',
+      'Operations administrator (`admin`)',
+      'Super administrator (`super_admin`)',
+      'Governance voting',
+      'loyalty and rewards',
+      'referrals',
+      'insurance products',
+      'corporate travel',
+      'AI travel assistance',
+    ])).toEqual([]);
+  });
+
+  it('links the product scope and state machine from the README', () => {
+    const readme = readRepoFile('README.md');
+    expect(missingText(readme, [PRODUCT_SCOPE_DOC, STATE_MACHINE_DOC])).toEqual([]);
+    expect(missingLocalLinkTargets(README)).toEqual([]);
   });
 });

@@ -8,7 +8,6 @@ import {
 import { useOffline } from "@/components/offline-provider";
 import { Plane, MapPin, Clock, AlertCircle } from "lucide-react";
 
-
 /**
  * Component to display cached itineraries for offline viewing
  * Shows available bookings when user is offline
