@@ -47,14 +47,6 @@ const errorTypeMap: Record<string, { type: string; title: string }> = {
     type: 'https://traqora.com/errors/conflict',
     title: 'Conflict',
   },
-  OFFER_EXPIRED: {
-    type: 'https://traqora.com/errors/offer-expired',
-    title: 'Offer Expired',
-  },
-  WALLET_REJECTED: {
-    type: 'https://traqora.com/errors/wallet-rejected',
-    title: 'Wallet Rejected',
-  },
   UNPROCESSABLE_ENTITY: {
     type: 'https://traqora.com/errors/unprocessable-entity',
     title: 'Unprocessable Entity',
@@ -74,6 +66,26 @@ const errorTypeMap: Record<string, { type: string; title: string }> = {
   CIRCUIT_OPEN: {
     type: 'https://traqora.com/errors/circuit-open',
     title: 'Service Temporarily Unavailable',
+  },
+  SUPPLIER_TIMEOUT: {
+    type: 'https://traqora.com/errors/supplier-timeout',
+    title: 'Supplier Timeout',
+  },
+  SUPPLIER_RATE_LIMITED: {
+    type: 'https://traqora.com/errors/supplier-rate-limited',
+    title: 'Supplier Busy',
+  },
+  SUPPLIER_INVALID_REQUEST: {
+    type: 'https://traqora.com/errors/supplier-invalid-request',
+    title: 'Supplier Rejected Request',
+  },
+  SUPPLIER_UNAVAILABLE: {
+    type: 'https://traqora.com/errors/supplier-unavailable',
+    title: 'Supplier Unavailable',
+  },
+  UNSUPPORTED_SEARCH_COMBINATION: {
+    type: 'https://traqora.com/errors/unsupported-search-combination',
+    title: 'Unsupported Search Combination',
   },
   PARTIAL_FAILURE_RECOVERED: {
     type: 'https://traqora.com/errors/partial-failure',

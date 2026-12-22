@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../utils/errorHandler';
 import { CarbonOffsetService } from '../../services/carbonOffsetService';
+import { sustainabilityPreferencesService } from '../../services/sustainabilityPreferences';
 import { requireAdmin } from '../../middleware/adminAuth';
 import { logger } from '../../utils/logger';
 import { BadRequestError, NotFoundError } from '../../utils/errors';
@@ -40,6 +41,14 @@ const carbonNeutralSchema = z.object({
 const reportQuerySchema = z.object({
   from: z.string().datetime().optional(),
   to: z.string().datetime().optional(),
+});
+
+const preferencesUpdateSchema = z.object({
+  userId: z.string().min(1),
+  showEmissionsEstimates: z.boolean().optional(),
+  showOffsetOptions: z.boolean().optional(),
+  showUncertaintyDetails: z.boolean().optional(),
+  autoIncludeOffsetInPrice: z.literal(false).optional(),
 });
 
 /**
@@ -197,6 +206,39 @@ router.get(
 
     const stats = await carbonService.getUserSustainabilityStats(parsed.data.userId);
     return res.json({ success: true, data: stats });
+  }),
+);
+
+/**
+ * GET /api/v1/carbon/preferences?userId=
+ * Read traveler sustainability display preferences
+ */
+router.get(
+  '/preferences',
+  asyncHandler(async (req: Request, res: Response) => {
+    const parsed = z
+      .object({ userId: z.string().min(1) })
+      .safeParse(req.query);
+    if (!parsed.success) throw new BadRequestError('Validation error', parsed.error.flatten());
+
+    const preferences = sustainabilityPreferencesService.getPreferences(parsed.data.userId);
+    return res.json({ success: true, data: preferences });
+  }),
+);
+
+/**
+ * PUT /api/v1/carbon/preferences
+ * Update traveler sustainability display preferences without affecting booking prices
+ */
+router.put(
+  '/preferences',
+  asyncHandler(async (req: Request, res: Response) => {
+    const parsed = preferencesUpdateSchema.safeParse(req.body);
+    if (!parsed.success) throw new BadRequestError('Validation error', parsed.error.flatten());
+
+    const { userId, ...patch } = parsed.data;
+    const preferences = sustainabilityPreferencesService.updatePreferences(userId, patch);
+    return res.json({ success: true, data: preferences });
   }),
 );
 

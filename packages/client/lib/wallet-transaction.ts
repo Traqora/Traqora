@@ -42,6 +42,33 @@ export interface SorobanSimulationDetails {
   error: string | null;
 }
 
+export interface PaymentAssetConversionInput {
+  /** Payment asset code, e.g. 'USDC' or 'XLM'. */
+  asset: string;
+  /** Optional Stellar issuer address for non-native assets. */
+  assetIssuer?: string | null;
+  /** Payment amount in `asset`, e.g. '450.00' or 450. */
+  amount: string | number;
+  /** Optional quote currency code (e.g. 'USD') when converted from fiat/quote. */
+  quoteCurrency?: string | null;
+  /** Optional original quote amount in `quoteCurrency`. */
+  quoteAmount?: string | number | null;
+  /** Exchange rate used for conversion (positive finite number). */
+  exchangeRate?: number | string | null;
+  /** Timestamp when the exchange rate was quoted (ISO-8601 string or Date). */
+  exchangeRateTimestamp: string | Date;
+}
+
+export interface PaymentAssetConversionDetails {
+  asset: string;
+  assetIssuer: string | null;
+  amount: string;
+  quoteCurrency: string | null;
+  quoteAmount: string | null;
+  exchangeRate: string | null;
+  exchangeRateTimestamp: string;
+}
+
 export interface WalletTransactionSummary {
   network: SupportedTransactionNetwork;
   networkPassphrase: string;
@@ -56,6 +83,8 @@ export interface WalletTransactionSummary {
   /** Estimated network fee, in stroops and XLM. */
   estimatedFeeStroops: number;
   estimatedFeeXlm: string;
+  /** Payment asset, amount, and exchange-rate timestamp shown before approval (#1086). */
+  paymentConversion: PaymentAssetConversionDetails | null;
   simulation: SorobanSimulationDetails;
   /** Concise, safe lines suitable for rendering in an approval dialog. */
   summaryLines: string[];
@@ -85,6 +114,8 @@ export interface BuildWalletTransactionSummaryInput {
   unsignedXdr: string;
   networkPassphrase: string;
   simulation?: SimulationSource | null;
+  /** Optional payment asset conversion details shown prior to signing (#1086). */
+  paymentConversion?: PaymentAssetConversionInput | null;
 }
 
 export class TransactionSummaryError extends Error {
@@ -297,6 +328,78 @@ function normaliseSimulation(
   };
 }
 
+function parseNonNegativeAmountString(
+  raw: string | number,
+  fieldLabel: string,
+): string {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) {
+      throw new TransactionSummaryError(`Invalid ${fieldLabel} in payment conversion details.`);
+    }
+    return String(raw);
+  }
+  const trimmed = String(raw ?? '').trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    throw new TransactionSummaryError(`Invalid ${fieldLabel} in payment conversion details.`);
+  }
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric) || numeric < 0) {
+    throw new TransactionSummaryError(`Invalid ${fieldLabel} in payment conversion details.`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validate and normalize payment asset conversion details so wallet approval
+ * displays exact asset, amount, exchange-rate timestamp, and fee (#1086).
+ */
+export function normalisePaymentConversion(
+  input: PaymentAssetConversionInput | null | undefined,
+): PaymentAssetConversionDetails | null {
+  if (!input) return null;
+
+  const asset = String(input.asset ?? '').trim().toUpperCase();
+  if (!asset || !/^[A-Z0-9]{1,12}$/.test(asset)) {
+    throw new TransactionSummaryError('Payment asset code is missing or invalid.');
+  }
+
+  const amount = parseNonNegativeAmountString(input.amount, 'payment amount');
+
+  const rawTs = input.exchangeRateTimestamp;
+  const parsedDate = rawTs instanceof Date ? rawTs : new Date(rawTs);
+  if (!rawTs || Number.isNaN(parsedDate.getTime())) {
+    throw new TransactionSummaryError('Exchange-rate timestamp is missing or invalid.');
+  }
+
+  const quoteCurrencyRaw = input.quoteCurrency ? String(input.quoteCurrency).trim().toUpperCase() : '';
+  const quoteCurrency = quoteCurrencyRaw || null;
+  const quoteAmount =
+    input.quoteAmount !== null && input.quoteAmount !== undefined && input.quoteAmount !== ''
+      ? parseNonNegativeAmountString(input.quoteAmount, 'quote amount')
+      : null;
+
+  let exchangeRate: string | null = null;
+  if (input.exchangeRate !== null && input.exchangeRate !== undefined && input.exchangeRate !== '') {
+    const rateNum = typeof input.exchangeRate === 'number' ? input.exchangeRate : Number(input.exchangeRate);
+    if (!Number.isFinite(rateNum) || rateNum <= 0) {
+      throw new TransactionSummaryError('Exchange rate must be a positive number.');
+    }
+    exchangeRate = String(input.exchangeRate).trim();
+  }
+
+  const assetIssuer = input.assetIssuer ? String(input.assetIssuer).trim() : null;
+
+  return {
+    asset,
+    assetIssuer: assetIssuer || null,
+    amount,
+    quoteCurrency,
+    quoteAmount,
+    exchangeRate,
+    exchangeRateTimestamp: parsedDate.toISOString(),
+  };
+}
+
 function buildSummaryLines(
   summary: Omit<WalletTransactionSummary, 'summaryLines'>,
 ): string[] {
@@ -304,8 +407,19 @@ function buildSummaryLines(
     `Network: ${summary.network === 'unknown' ? 'Unknown' : summary.network}`,
     `Contract action: ${summary.contractAction ?? 'Unknown'}`,
     `Contract: ${summary.contractId ?? 'Unknown'}`,
-    `Estimated network fee: ${summary.estimatedFeeXlm} XLM`,
   ];
+
+  if (summary.paymentConversion) {
+    const { amount, asset, exchangeRateTimestamp, exchangeRate, quoteCurrency } =
+      summary.paymentConversion;
+    lines.push(`Payment amount: ${amount} ${asset}`);
+    if (exchangeRate && quoteCurrency) {
+      lines.push(`Exchange rate: 1 ${quoteCurrency} = ${exchangeRate} ${asset}`);
+    }
+    lines.push(`Exchange rate timestamp: ${exchangeRateTimestamp}`);
+  }
+
+  lines.push(`Estimated network fee: ${summary.estimatedFeeXlm} XLM`);
 
   if (summary.simulation.available) {
     lines.push(
@@ -328,6 +442,8 @@ function buildSummaryLines(
 export function buildWalletTransactionSummary(
   input: BuildWalletTransactionSummaryInput,
 ): WalletTransactionSummary {
+  const paymentConversion = normalisePaymentConversion(input.paymentConversion);
+
   let parsed: Transaction | FeeBumpTransaction;
   try {
     parsed = TransactionBuilder.fromXDR(
@@ -361,6 +477,7 @@ export function buildWalletTransactionSummary(
     sourceAccount: transaction.source,
     estimatedFeeStroops: simulation.estimatedFeeStroops,
     estimatedFeeXlm: simulation.estimatedFeeXlm,
+    paymentConversion,
     simulation,
   };
 

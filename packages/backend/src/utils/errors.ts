@@ -55,3 +55,18 @@ export class InternalServerError extends AppError {
     this.name = 'InternalServerError';
   }
 }
+
+export class InventoryUnavailableError extends AppError {
+  public readonly flightId: string;
+
+  constructor(flightId: string, message: string = 'The selected flight offer is no longer available') {
+    super(message, {
+      statusCode: 409,
+      code: 'OFFER_UNAVAILABLE',
+      retryable: true,
+      details: { flightId },
+    });
+    this.name = 'InventoryUnavailableError';
+    this.flightId = flightId;
+  }
+}

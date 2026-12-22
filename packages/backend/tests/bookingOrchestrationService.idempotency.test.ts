@@ -1,5 +1,7 @@
 import { BookingOrchestrationService } from '../src/services/bookingOrchestrationService';
 import { ConflictError } from '../src/utils/errors';
+import { supplierOfferStore } from '../src/services/supplierOfferStore';
+import type { SupplierOffer } from '../src/db/entities/SupplierOffer';
 
 jest.mock('../src/db/dataSource', () => ({
   AppDataSource: {
@@ -17,7 +19,6 @@ jest.mock('../src/config', () => ({
     contracts: {
       token: 'TEST_TOKEN',
     },
-    jwtSecret: 'test-jwt-secret-for-booking-memo-derivation',
   },
 }));
 
@@ -181,42 +182,105 @@ describe('BookingOrchestrationService - Idempotency', () => {
     expect(booking.status).toBe('onchain_submitted');
   });
 
-  it('attaches a stable booking reference memo and persists fee-bump metadata (#923/#924)', async () => {
-    const { signAndSubmitCreateBooking, getTransactionStatus } = require('../src/services/soroban');
-    let submittedParams: any;
-    signAndSubmitCreateBooking.mockImplementation(async (params: any) => {
-      submittedParams = params;
-      return {
-        txHash: 'outer-fee-bump-hash',
-        innerTxHash: 'inner-hash',
-        feeBumpTxHash: 'outer-fee-bump-hash',
-        isFeeBump: true,
-        bookingReference: params.bookingReference,
-      };
-    });
-    getTransactionStatus.mockResolvedValue({
-      status: 'success',
-      txHash: 'outer-fee-bump-hash',
-      innerTxHash: 'inner-hash',
-      feeBumpTxHash: 'outer-fee-bump-hash',
-      isFeeBump: true,
-      result: { bookingId: '1' },
-    });
-
-    const booking = await service.createBooking({
+  describe('supplier offer reference (#1050)', () => {
+    const { signAndSubmitCreateBooking } = require('../src/services/soroban');
+    const request = {
       flightId: 'flight-1',
       passenger: mockPassenger,
-      idempotencyKey: 'idem-memo-1',
-      walletAddress: 'GWALLET123',
+      idempotencyKey: 'idem-offer',
+      offerRef: 'offer-ref-1',
+    };
+
+    beforeEach(() => signAndSubmitCreateBooking.mockResolvedValue({ txHash: 'tx-hash-123' }));
+    afterEach(() => jest.restoreAllMocks());
+
+    it('copies the identifier from the stored offer', async () => {
+      const requireForFlight = jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockResolvedValue({
+          id: 'offer-ref-1',
+          providerOfferId: 'AMA-7',
+          priceCents: 50000,
+          currency: 'USD',
+          expiresAt: new Date(Date.now() + 60000),
+          rawOffer: {},
+        } as SupplierOffer);
+
+      const booking = await service.createBooking(request);
+
+      expect(requireForFlight).toHaveBeenCalledWith('offer-ref-1', mockFlight, {
+        enforcePriceMatch: false,
+      });
+      expect(booking).toMatchObject({ supplierOfferId: 'offer-ref-1', providerOfferId: 'AMA-7' });
+      expect(booking.itinerarySnapshot).toMatchObject({
+        version: 1,
+        offer: { supplierOfferId: 'offer-ref-1', providerOfferId: 'AMA-7' },
+      });
     });
 
-    expect(submittedParams.bookingReference).toMatch(/^TRQ-[0-9A-HJKMNP-TV-Z]{16}$/);
-    expect(submittedParams.bookingReference).toHaveLength(20);
-    expect(booking.bookingReference).toBe(submittedParams.bookingReference);
-    expect(booking.sorobanTxHash).toBe('outer-fee-bump-hash');
-    expect(booking.sorobanInnerTxHash).toBe('inner-hash');
-    expect(booking.sorobanFeeBumpTxHash).toBe('outer-fee-bump-hash');
-    expect(booking.sorobanIsFeeBump).toBe(true);
+    it('holds no seat and submits nothing when the offer is rejected', async () => {
+      flightRepo.createQueryBuilder.mockClear();
+      signAndSubmitCreateBooking.mockClear();
+      jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockRejectedValue(new ConflictError('Flight offer does not match the selected flight'));
+
+      await expect(service.createBooking(request)).rejects.toThrow(/does not match/);
+      expect(flightRepo.createQueryBuilder).not.toHaveBeenCalled();
+      expect(signAndSubmitCreateBooking).not.toHaveBeenCalled();
+    });
+
+    const offerWithPrice = (priceCents: number) =>
+      ({
+        id: 'offer-ref-1',
+        providerOfferId: 'AMA-7',
+        priceCents,
+        currency: 'USD',
+        expiresAt: new Date(Date.now() + 60000),
+        rawOffer: {},
+      } as SupplierOffer);
+
+    it('rejects a repriced offer until the traveler accepts the new total', async () => {
+      flightRepo.createQueryBuilder.mockClear();
+      signAndSubmitCreateBooking.mockClear();
+      jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockResolvedValue(offerWithPrice(40000)); // flight.priceCents is 50000
+
+      await expect(service.createBooking(request)).rejects.toMatchObject({
+        statusCode: 409,
+        details: expect.objectContaining({
+          code: 'provider_reprice_requires_confirmation',
+          acceptedCents: 40000,
+          confirmedCents: 50000,
+          deltaCents: 10000,
+        }),
+      });
+      expect(flightRepo.createQueryBuilder).not.toHaveBeenCalled();
+      expect(signAndSubmitCreateBooking).not.toHaveBeenCalled();
+    });
+
+    it('books at the confirmed price once repriceAccepted is true', async () => {
+      jest
+        .spyOn(supplierOfferStore, 'requireForFlight')
+        .mockResolvedValue(offerWithPrice(40000));
+
+      const booking = await service.createBooking({
+        ...request,
+        idempotencyKey: 'idem-reprice-accepted',
+        repriceAccepted: true,
+      });
+
+      expect(booking.amountCents).toBe(50000);
+      expect(booking.itinerarySnapshot).toMatchObject({
+        reprice: {
+          acceptedCents: 40000,
+          confirmedCents: 50000,
+          deltaCents: 10000,
+          travelerAccepted: true,
+        },
+      });
+    });
   });
 
   it('returns cached booking on duplicate idempotency key with same payload', async () => {

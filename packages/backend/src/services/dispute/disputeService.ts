@@ -308,24 +308,22 @@ export class DisputeService {
   }): Promise<DisputeRecord> {
     const dispute = this.disputes.get(params.disputeId);
     if (!dispute) throw new Error('Dispute not found');
-    const now = new Date().toISOString();
-    const newEv: DisputeEvidence = {
-      id: randomUUID(),
 
-    // Validate evidence ownership
-    const ownershipValidation = validateEvidenceOwnership(params.submittedBy, dispute);
-    if (!ownershipValidation.valid) {
-      throw new BadRequestError(ownershipValidation.error!);
+    // Only dispute participants may submit evidence.
+    if (
+      params.submittedBy !== dispute.claimantAddress &&
+      params.submittedBy !== dispute.respondentAddress
+    ) {
+      throw new Error('Only dispute participants (claimant or respondent) may submit evidence');
     }
 
-    if (!['open', 'evidence_submission', 'under_review', 'appealed'].includes(dispute.status)) {
+    if (!['open', 'evidence_submission', 'under_review', 'appealed', 'arbitrator_assigned'].includes(dispute.status)) {
       throw new Error('Evidence can no longer be submitted for this dispute');
     }
 
-    const validated = validateEvidenceInput({ description: params.description, fileUrl: params.fileUrl });
-
-    const item = evidenceRepo.create({
-      dispute,
+    const now = new Date().toISOString();
+    const newEv: DisputeEvidence = {
+      id: randomUUID(),
       submittedBy: params.submittedBy,
       description: params.description,
       fileUrl: params.fileUrl || null,

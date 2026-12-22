@@ -77,14 +77,17 @@ describe('stellarNetwork config validation (#925/#926)', () => {
   });
 
   it('rejects mismatched Horizon and Soroban RPC endpoints', () => {
+    const secretEndpoint = 'https://user:token@horizon-testnet.example';
     const issues = validateStellarConfiguration({
       stellarNetwork: 'mainnet',
-      horizonUrl: STELLAR_NETWORKS.testnet.horizonUrl,
+      horizonUrl: secretEndpoint,
       sorobanRpcUrl: STELLAR_NETWORKS.testnet.sorobanRpcUrl,
     });
     expect(issues.map((issue) => issue.code)).toEqual(
       expect.arrayContaining(['HORIZON_NETWORK_MISMATCH', 'SOROBAN_RPC_NETWORK_MISMATCH']),
     );
+    expect(issues.map((issue) => issue.message).join(' ')).toContain('HORIZON_URL');
+    expect(issues.map((issue) => issue.message).join(' ')).not.toContain(secretEndpoint);
   });
 
   it('requires a contract network binding in production when IDs are configured', () => {

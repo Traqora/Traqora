@@ -188,6 +188,18 @@ impl BookingStorage {
         id
     }
 
+    pub fn get_booking_by_idempotency_key(env: &Env, key: &Symbol) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&(symbol_short!("idem_key"), key.clone()))
+    }
+
+    pub fn set_idempotency_key(env: &Env, key: &Symbol, booking_id: u64) {
+        env.storage()
+            .persistent()
+            .set(&(symbol_short!("idem_key"), key.clone()), &booking_id);
+    }
+
     pub fn record_audit(
         env: &Env,
         booking_id: u64,
@@ -330,6 +342,75 @@ impl BookingContract {
         booking_id
     }
 
+    /// Creates a booking with idempotency: returns the existing booking ID if the
+    /// same (airline, supplier_ref) pair was already submitted, preventing duplicates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_booking_with_ref(
+        env: Env,
+        passenger: Address,
+        airline: Address,
+        flight_number: Symbol,
+        from_airport: Symbol,
+        to_airport: Symbol,
+        departure_time: u64,
+        price: i128,
+        token: Address,
+        supplier_ref: Symbol,
+    ) -> u64 {
+        passenger.require_auth();
+
+        let ref_key = (airline.clone(), supplier_ref);
+        if let Some(existing_id) = env.storage().persistent().get::<_, u64>(&ref_key) {
+            if let Some(existing) = BookingStorage::get(&env, existing_id) {
+                assert!(
+                    existing.price == price
+                        && existing.flight_number == flight_number
+                        && existing.from_airport == from_airport
+                        && existing.to_airport == to_airport
+                        && existing.departure_time == departure_time,
+                    "Supplier reference reuse with mismatched booking parameters"
+                );
+            }
+            return existing_id;
+        }
+
+        let booking_id = BookingStorage::next_id(&env);
+
+        let booking = Booking {
+            booking_id,
+            passenger,
+            airline: airline.clone(),
+            flight_number,
+            from_airport,
+            to_airport,
+            departure_time,
+            price,
+            token,
+            amount_escrowed: 0,
+            status: symbol_short!("pending"),
+            created_at: env.ledger().timestamp(),
+        };
+
+        BookingStorage::set(&env, booking_id, &booking);
+        env.storage().persistent().set(&ref_key, &booking_id);
+
+        contract_events::emit(
+            &env,
+            Domain::Booking,
+            Action::Created,
+            (
+                booking.passenger.clone(),
+                env.ledger().timestamp(),
+                booking_id,
+                booking.airline.clone(),
+                booking.flight_number.clone(),
+                booking.price,
+            ),
+        );
+
+        booking_id
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn create_booking(
         env: Env,
@@ -342,10 +423,50 @@ impl BookingContract {
         price: i128,
         token: Address,
     ) -> u64 {
+        Self::create_booking_idempotent(
+            env,
+            passenger,
+            airline,
+            flight_number,
+            from_airport,
+            to_airport,
+            departure_time,
+            price,
+            token,
+            None,
+        )
+    }
+
+    /// Creates a booking idempotently. When `idempotency_key` is provided and a
+    /// booking was already created with the same key, the existing booking id is
+    /// returned instead of creating a duplicate booking.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_booking_idempotent(
+        env: Env,
+        passenger: Address,
+        airline: Address,
+        flight_number: Symbol,
+        from_airport: Symbol,
+        to_airport: Symbol,
+        departure_time: u64,
+        price: i128,
+        token: Address,
+        idempotency_key: Option<Symbol>,
+    ) -> u64 {
         passenger.require_auth();
         assert!(price > 0, "Invalid booking price");
 
+        if let Some(ref key) = idempotency_key {
+            if let Some(existing_id) = BookingStorage::get_booking_by_idempotency_key(&env, key) {
+                return existing_id;
+            }
+        }
+
         let booking_id = BookingStorage::next_id(&env);
+
+        if let Some(ref key) = idempotency_key {
+            BookingStorage::set_idempotency_key(&env, key, booking_id);
+        }
 
         let booking = Booking {
             booking_id,
@@ -411,7 +532,7 @@ impl BookingContract {
 
         assert!(
             booking.status == symbol_short!("pending"),
-            "Already paid or cancelled"
+            "Invalid booking status transition: expected pending"
         );
 
         booking.passenger.require_auth();
@@ -470,7 +591,7 @@ impl BookingContract {
 
         assert!(
             booking.status == symbol_short!("confirmed"),
-            "Invalid booking status"
+            "Invalid booking status transition: expected confirmed"
         );
         assert!(booking.amount_escrowed > 0, "No funds in escrow");
 
@@ -577,7 +698,7 @@ impl BookingContract {
         booking.passenger.require_auth();
         env.storage()
             .persistent()
-            .extend_ttl(&booking_id, /* delta = */ 0);
+            .extend_ttl(&booking_id, 0, 0);
     }
 
     // Helper to get booking details

@@ -3,12 +3,10 @@ import { SecurityAuditLog } from '../db/entities/SecurityAuditLog';
 import { AdminAuditLog } from '../db/entities/AdminAuditLog';
 import { SensitiveOperationApproval } from '../db/entities/SensitiveOperationApproval';
 import { AccountDeletionRequest } from '../db/entities/AccountDeletionRequest';
-import {
-  TRAVELER_DATA_POLICIES,
-  type TravelerDataRetentionPolicy,
-} from './governance/travelerDataRetention';
 import { logger } from '../utils/logger';
-import { LessThan } from 'typeorm';
+import { In, LessThan } from 'typeorm';
+import Redis from 'ioredis';
+import { config } from '../config';
 
 export interface RetentionPolicy {
   logType: 'security' | 'admin' | 'approvals';
@@ -24,8 +22,8 @@ const DEFAULT_RETENTION_POLICIES: RetentionPolicy[] = [
 
 /**
  * Right-to-erasure workflow windows (GDPR_COMPLIANCE.md §8).
- * A pending deletion request is verified for this many days before erasure
- * is executed and the request is marked completed (issue #600).
+ * Authenticated owners have this many days to cancel before account-only
+ * erasure is executed (issue #600).
  */
 export const DELETION_VERIFICATION_WINDOW_DAYS = 30;
 /**
@@ -47,9 +45,14 @@ export interface ArchivalStats {
  */
 export class DataRetentionService {
   private policies: RetentionPolicy[];
+  private readonly revokeSessions: (walletAddress: string) => Promise<void>;
 
-  constructor(policies: Partial<RetentionPolicy>[] = []) {
+  constructor(
+    policies: Partial<RetentionPolicy>[] = [],
+    revokeSessions?: (walletAddress: string) => Promise<void>,
+  ) {
     this.policies = this.mergePolicies(policies);
+    this.revokeSessions = revokeSessions ?? ((walletAddress) => this.revokeWalletSessions(walletAddress));
   }
 
   /**
@@ -68,15 +71,6 @@ export class DataRetentionService {
     }
     
     return merged;
-  }
-
-  /**
-   * Traveler data purpose, retention, erasure and exception mapping (#1185).
-   * The registry is shared with the privacy documentation so operational and
-   * policy views cannot drift apart.
-   */
-  getTravelerDataPolicies(): readonly TravelerDataRetentionPolicy[] {
-    return TRAVELER_DATA_POLICIES;
   }
 
   /**
@@ -480,10 +474,10 @@ export class DataRetentionService {
 
   /**
    * Right-to-erasure retention pass (issue #600, GDPR_COMPLIANCE.md §8):
-   *  1. Pending deletion requests past the verification window are marked
-   *     `completed`, meaning erasure of the account's PII proceeds.
-   *  2. Deletion request records older than the full retention window
-   *     (verification window + audit retention) are irreversibly deleted.
+    *  1. Pending deletion requests past the cancellation window erase
+    *     account-only data and are marked `completed`.
+    *  2. Completed/cancelled request records are retained for the audit window
+    *     and then irreversibly deleted.
    *
    * Should run at least daily via the job scheduler.
    */
@@ -495,25 +489,46 @@ export class DataRetentionService {
     const repo = AppDataSource.getRepository(AccountDeletionRequest);
 
     const verificationCutoff = this.cutoff(now, DELETION_VERIFICATION_WINDOW_DAYS);
-    const deletionCutoff = this.cutoff(
-      now,
-      DELETION_VERIFICATION_WINDOW_DAYS + DELETION_REQUEST_RETENTION_DAYS
-    );
+    const deletionCutoff = this.cutoff(now, DELETION_REQUEST_RETENTION_DAYS);
 
-    // Stage 1: execute erasure for verified (pending > 30 days) requests
+    // Stage 1: erase account-only data for pending requests older than 30 days.
     const pendingRequests = await repo.find({
       where: { status: 'pending', requestedAt: LessThan(verificationCutoff) },
     });
     let completedRequests = 0;
     for (const request of pendingRequests) {
       try {
-        request.status = 'completed';
-        await repo.save(request);
-        completedRequests++;
-        logger.info('gdpr: erasure window elapsed, request completed', {
-          requestId: request.id,
-          userId: request.userId,
+        const completed = await AppDataSource.transaction(async (manager) => {
+          const deletionRepo = manager.getRepository(AccountDeletionRequest);
+          const current = await deletionRepo.findOne({
+            where: { id: request.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!current || current.status !== 'pending') return false;
+
+          await this.revokeSessions(current.userId);
+          await manager.query(`DELETE FROM "user_profiles" WHERE "userId" = $1`, [current.userId]);
+          await manager.query(`DELETE FROM "user_preferences" WHERE "userId" = $1`, [current.userId]);
+          await manager.query(`DELETE FROM "search_history_entries" WHERE "userId" = $1`, [current.userId]);
+          await manager.query(`DELETE FROM "saved_searches" WHERE "userId" = $1`, [current.userId]);
+          await manager.query(`DELETE FROM "biometric_credentials" WHERE "walletAddress" = $1`, [current.userId]);
+          await manager.query(`DELETE FROM "travel_documents" WHERE "walletAddress" = $1`, [current.userId]);
+          await manager.query(`UPDATE "bookings" SET "walletAddress" = NULL WHERE "walletAddress" = $1`, [current.userId]);
+          await manager.query(`DELETE FROM "users" WHERE "walletAddress" = $1`, [current.userId]);
+
+          current.status = 'completed';
+          current.processedAt = now;
+          await deletionRepo.save(current);
+          return true;
         });
+
+        if (completed) {
+          completedRequests++;
+          logger.info('gdpr: account erasure completed', {
+            requestId: request.id,
+            userId: request.userId,
+          });
+        }
       } catch (err) {
         logger.error('Failed to complete deletion request', {
           requestId: request.id,
@@ -524,7 +539,10 @@ export class DataRetentionService {
 
     // Stage 2: delete request records past the full retention window
     const expiredRequests = await repo.find({
-      where: { requestedAt: LessThan(deletionCutoff) },
+      where: {
+        status: In(['completed', 'cancelled']),
+        processedAt: LessThan(deletionCutoff),
+      },
     });
     let deletedRequests = 0;
     for (const request of expiredRequests) {
@@ -545,6 +563,18 @@ export class DataRetentionService {
     });
 
     return { completedRequests, deletedRequests };
+  }
+
+  private async revokeWalletSessions(walletAddress: string): Promise<void> {
+    const redis = new Redis(config.redisUrl, {
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+    });
+    try {
+      await redis.del(`auth:refresh:${walletAddress}`, `auth:nonce:${walletAddress}`);
+    } finally {
+      await redis.quit();
+    }
   }
 
   private cutoff(from: Date, days: number): Date {
