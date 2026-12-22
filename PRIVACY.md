@@ -14,7 +14,7 @@ While using our application, we may ask you to provide us with certain personall
 - Stellar wallet address
 
 ### 1.2 Usage Data
-We may also collect information that your browser sends whenever you visit our service or when you access the service by or through a mobile device.
+We may also collect information automatically sent by your browser whenever you visit our service or access it through a mobile device.
 
 ## 2. How We Use Your Information
 We use the collected data for various purposes:

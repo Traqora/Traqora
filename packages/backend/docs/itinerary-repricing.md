@@ -12,3 +12,4 @@ the new total.
 
 Client: `packages/client/components/booking/reprice-confirmation.tsx`.
 Backend: `packages/backend/src/services/itineraryRepricing.ts`.
+Ownership & investigation runbook: `docs/architecture/PRICING_CALCULATION_OWNERSHIP.md`.

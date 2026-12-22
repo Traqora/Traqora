@@ -77,4 +77,27 @@ describe('Amadeus retry + backoff + circuit breaker', () => {
     expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2);
     expect(client.getCircuitBreakerStatus().state).toBe('CLOSED');
   });
+
+  it('rethrows search failures only when throwOnError is set (#1042)', async () => {
+    const client = new AmadeusAnalyticsClient({
+      clientId: 'test-id',
+      clientSecret: 'test-secret',
+      retryOptions: { retries: 0 },
+    });
+    const search = {
+      originLocationCode: 'FRA',
+      destinationLocationCode: 'LAX',
+      departureDate: '2026-02-25',
+      adults: 1,
+    };
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'token', expires_in: 3600 },
+    });
+    mockAxiosInstance.get.mockRejectedValue(new Error('invalid request'));
+
+    await expect(client.searchFlights(search)).resolves.toEqual([]);
+    await expect(client.searchFlights({ ...search, throwOnError: true })).rejects.toThrow(
+      'invalid request',
+    );
+  });
 });

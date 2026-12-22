@@ -3,14 +3,13 @@
  * Handles authentication and API calls to Amadeus flight data endpoints
  */
 
-import axios, { AxiosInstance, AxiosError } from 'axios';
+import axios, { AxiosInstance } from 'axios';
 import { logger } from '../../utils/logger';
-import {
-  withRetry,
-  isTransientError,
-  RetryOptions,
-  CircuitBreaker,
-} from '../../services/ErrorHandlingService';
+import { RetryOptions } from '../../services/ErrorHandlingService';
+import { CircuitBreaker } from './flightSyncService';
+import { SupplierError, toSupplierError } from '../supplier/supplierErrors';
+import { SupplierRateLimiter } from '../supplier/supplierRateLimiter';
+import { abortable, runSupplierRequest, SupplierRetryPolicy } from '../supplier/supplierRequest';
 import {
   AmadeusFlightData,
   AmadeusFlightStatus,
@@ -22,14 +21,28 @@ interface AmadeusConfig {
   clientId: string;
   clientSecret: string;
   baseUrl?: string;
+  /** Timeout of a single HTTP attempt in milliseconds */
   timeout?: number;
+  /** Budget for a whole operation (token, queueing, attempts, backoff) in milliseconds */
+  deadlineMs?: number;
   /** Circuit breaker threshold (number of failures before opening) */
   circuitBreakerThreshold?: number;
   /** Circuit breaker reset timeout in milliseconds */
   circuitBreakerResetTimeout?: number;
   /** Retry options for API calls */
-  retryOptions?: RetryOptions;
+  retryOptions?: Pick<RetryOptions, 'retries' | 'baseDelayMs' | 'maxDelayMs' | 'jitter'>;
+  /** Outbound throttle; pass a shared one when several clients use the same account */
+  rateLimiter?: SupplierRateLimiter;
 }
+
+export type AmadeusTravelClass = 'ECONOMY' | 'PREMIUM_ECONOMY' | 'BUSINESS' | 'FIRST';
+export interface SupplierCallOptions {
+  /** Abort to stop the call, e.g. when the HTTP client disconnects */
+  signal?: AbortSignal;
+}
+
+const SUPPLIER = 'amadeus';
+const AUTH_TIMEOUT_MS = 10000;
 
 interface AmadeusTokenResponse {
   type: string;
@@ -53,7 +66,11 @@ export class AmadeusAnalyticsClient {
   private requestCount: number = 0;
   private rateLimitRemaining: number = -1;
   private circuitBreaker: CircuitBreaker;
-  private retryOptions: RetryOptions;
+  private circuitResetTimeoutMs: number;
+  private retryPolicy: SupplierRetryPolicy;
+  private rateLimiter: SupplierRateLimiter;
+  private deadlineMs: number;
+  private pendingToken: Promise<string> | null = null;
 
   constructor(config: AmadeusConfig) {
     this.clientId = config.clientId;
@@ -65,22 +82,19 @@ export class AmadeusAnalyticsClient {
       timeout: config.timeout || 30000,
     });
 
-    // Initialize circuit breaker using the shared breaker implementation so
-    // retries and open/half-open transitions are enforced consistently.
-    this.circuitBreaker = new CircuitBreaker('amadeus', {
-      failureThreshold: config.circuitBreakerThreshold || 5,
-      recoveryTimeoutMs: config.circuitBreakerResetTimeout || 60000,
-      halfOpenSuccesses: 1,
-    });
+    this.circuitResetTimeoutMs = config.circuitBreakerResetTimeout || 60000;
+    this.circuitBreaker = new CircuitBreaker(
+      config.circuitBreakerThreshold || 5,
+      this.circuitResetTimeoutMs,
+    );
 
-    // Initialize retry options with defaults
-    this.retryOptions = {
-      retries: config.retryOptions?.retries ?? 3,
+    this.deadlineMs = config.deadlineMs ?? 30000;
+    this.rateLimiter = config.rateLimiter ?? new SupplierRateLimiter();
+    this.retryPolicy = {
+      maxRetries: config.retryOptions?.retries ?? 2,
       baseDelayMs: config.retryOptions?.baseDelayMs ?? 250,
       maxDelayMs: config.retryOptions?.maxDelayMs ?? 10000,
       jitter: config.retryOptions?.jitter ?? true,
-      shouldRetry: config.retryOptions?.shouldRetry ?? isTransientError,
-      operationName: 'Amadeus API',
     };
 
     // Add response interceptor to track rate limiting
@@ -97,45 +111,129 @@ export class AmadeusAnalyticsClient {
   }
 
   /**
-   * Execute an API call with retry and circuit breaker
+   * Runs a read through the circuit breaker, throttle, deadline and retry policy.
+   *
+   * Only supplier outages and timeouts count towards the breaker: a rejected
+   * request, a throttled one or a client that hung up says nothing about the
+   * supplier's health.
    */
-  private async executeWithResilience<T>(
-    operationName: string,
-    fn: () => Promise<T>
+  private async executeRead<T>(
+    operation: string,
+    fn: (signal: AbortSignal) => Promise<T>,
+    options: SupplierCallOptions & { deadlineMs: number },
   ): Promise<T> {
-    return this.circuitBreaker.execute(
-      async () => withRetry(fn, { ...this.retryOptions, operationName }),
-      { operationName }
-    );
+    const breaker = this.circuitBreaker.getStatus();
+    if (breaker.state === 'OPEN') {
+      const reopensAt = (breaker.lastFailureTime?.getTime() ?? Date.now()) + this.circuitResetTimeoutMs;
+      throw new SupplierError('SUPPLIER_UNAVAILABLE', {
+        retryAfterMs: Math.max(0, reopensAt - Date.now()),
+        context: { operation, attempts: 0 },
+      });
+    }
+
+    try {
+      const result = await runSupplierRequest(fn, {
+        supplier: SUPPLIER,
+        operation,
+        idempotent: true,
+        deadlineMs: options.deadlineMs,
+        retry: this.retryPolicy,
+        limiter: this.rateLimiter,
+        signal: options.signal,
+      });
+      this.circuitBreaker.recordSuccess();
+      return result;
+    } catch (cause) {
+      const error = toSupplierError(cause, operation);
+      if (error.code === 'SUPPLIER_UNAVAILABLE' || error.code === 'SUPPLIER_TIMEOUT') {
+        this.circuitBreaker.recordFailure();
+      }
+      throw error;
+    }
   }
 
   /**
-   * Authenticate and get access token
+   * Fetches a resource with a valid token. The deadline covers obtaining the
+   * token as well as the read itself.
    */
-  async authenticate(): Promise<string> {
-    try {
-      // Return existing token if still valid
-      if (this.accessToken && Date.now() < this.tokenExpiresAt) {
-        return this.accessToken;
-      }
+  private async authorizedGet<T>(
+    operation: string,
+    path: string,
+    params: Record<string, unknown>,
+    { signal }: SupplierCallOptions,
+  ) {
+    const deadlineAt = Date.now() + this.deadlineMs;
+    const token = await this.authenticate({ signal });
 
-      const response = await this.executeWithResilience('authenticate', async () => {
-        const response = await axios.post<AmadeusTokenResponse>(
-          `${this.baseUrl}/v1/security/oauth2/token`,
-          new URLSearchParams({
-            grant_type: 'client_credentials',
-            client_id: this.clientId,
-            client_secret: this.clientSecret,
-          }).toString(),
-          {
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            timeout: 10000,
-          }
-        );
-        return response;
+    const response = await this.executeRead(
+      operation,
+      (attemptSignal) =>
+        this.axiosInstance.get<T>(path, {
+          params,
+          headers: { Authorization: `Bearer ${token}` },
+          signal: attemptSignal,
+        }),
+      { signal, deadlineMs: Math.max(0, deadlineAt - Date.now()) },
+    );
+    this.requestCount++;
+    return response;
+  }
+
+  /** Log fields for a failed call. Never includes the raw error: it carries credentials. */
+  private describeFailure(error: SupplierError) {
+    return { error: error.message, code: error.code, ...error.context };
+  }
+
+  /**
+   * Authenticate and get access token.
+   *
+   * Concurrent callers share one token request, so a cold start costs a single
+   * call. A caller that aborts stops waiting without failing the others.
+   */
+  async authenticate({ signal }: SupplierCallOptions = {}): Promise<string> {
+    if (signal?.aborted) throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+
+    // Return existing token if still valid
+    if (this.accessToken && Date.now() < this.tokenExpiresAt) {
+      return this.accessToken;
+    }
+
+    if (!this.pendingToken) {
+      this.pendingToken = this.requestToken().finally(() => {
+        this.pendingToken = null;
       });
+    }
+
+    try {
+      return await abortable(this.pendingToken, signal);
+    } catch (error) {
+      if (signal?.aborted) throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+      throw error;
+    }
+  }
+
+  private async requestToken(): Promise<string> {
+    try {
+      const response = await this.executeRead(
+        'authenticate',
+        (attemptSignal) =>
+          axios.post<AmadeusTokenResponse>(
+            `${this.baseUrl}/v1/security/oauth2/token`,
+            new URLSearchParams({
+              grant_type: 'client_credentials',
+              client_id: this.clientId,
+              client_secret: this.clientSecret,
+            }).toString(),
+            {
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+              timeout: AUTH_TIMEOUT_MS,
+              signal: attemptSignal,
+            }
+          ),
+        { deadlineMs: Math.min(AUTH_TIMEOUT_MS, this.deadlineMs) },
+      );
 
       this.accessToken = response.data.access_token;
       // Set expiry 5 minutes before actual expiry
@@ -146,46 +244,64 @@ export class AmadeusAnalyticsClient {
       });
 
       return this.accessToken;
-    } catch (error) {
-      logger.error('Amadeus authentication failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw new Error('Failed to authenticate with Amadeus');
+    } catch (cause) {
+      const error = toSupplierError(cause, 'authenticate');
+      logger.error('Amadeus authentication failed', this.describeFailure(error));
+      // A rejected token request is our misconfiguration, not a bad client request.
+      throw error.code === 'SUPPLIER_INVALID_REQUEST'
+        ? new SupplierError('SUPPLIER_UNAVAILABLE', { retryable: false, context: error.context })
+        : error;
     }
   }
 
   /**
-   * Search for flights
+   * Search for flights.
+   *
+   * Rejects with a SupplierError when the supplier cannot answer, so an outage
+   * is never mistaken for "no flights". Pass `throwOnError: false` to get an
+   * empty list instead.
    */
-  async searchFlights(params: {
-    originLocationCode: string;
-    destinationLocationCode: string;
-    departureDate: string;
-    adults: number;
-    max?: number;
-  }): Promise<AmadeusFlightData[]> {
+  async searchFlights(
+    params: {
+      originLocationCode: string;
+      destinationLocationCode: string;
+      departureDate: string;
+      adults: number;
+      max?: number;
+      travelClass?: AmadeusTravelClass;
+      nonStop?: boolean;
+      /** Whole units of `currencyCode`, per traveler. */
+      maxPrice?: number;
+      /** Comma-separated IATA airline codes. */
+      includedAirlineCodes?: string;
+      currencyCode?: string;
+      throwOnError?: boolean;
+    },
+    options: SupplierCallOptions = {},
+  ): Promise<AmadeusFlightData[]> {
     try {
-      const token = await this.authenticate();
+      const response = await this.authorizedGet<{
+        data: AmadeusFlightData[];
+        dictionaries?: Record<string, any>;
+      }>(
+        'searchFlights',
+        '/v2/shopping/flight-offers',
+        {
+          originLocationCode: params.originLocationCode,
+          destinationLocationCode: params.destinationLocationCode,
+          departureDate: params.departureDate,
+          adults: params.adults,
+          max: params.max || 50,
+          // axios drops undefined params, so unset filters are not sent.
+          travelClass: params.travelClass,
+          nonStop: params.nonStop,
+          maxPrice: params.maxPrice,
+          includedAirlineCodes: params.includedAirlineCodes,
+          currencyCode: params.currencyCode,
+        },
+        options,
+      );
 
-      const response = await this.executeWithResilience('searchFlights', async () => {
-        return this.axiosInstance.get<{
-          data: AmadeusFlightData[];
-          dictionaries?: Record<string, any>;
-        }>('/v2/shopping/flight-offers', {
-          params: {
-            originLocationCode: params.originLocationCode,
-            destinationLocationCode: params.destinationLocationCode,
-            departureDate: params.departureDate,
-            adults: params.adults,
-            max: params.max || 50,
-          },
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-      });
-
-      this.requestCount++;
       logger.debug('Amadeus flight search successful', {
         origin: params.originLocationCode,
         destination: params.destinationLocationCode,
@@ -193,42 +309,40 @@ export class AmadeusAnalyticsClient {
       });
 
       return response.data.data || [];
-    } catch (error) {
-      logger.error('Amadeus flight search failed', {
-        error: error instanceof AxiosError ? error.message : String(error),
-        params,
-      });
-      return [];
+    } catch (cause) {
+      const error = toSupplierError(cause, 'searchFlights');
+      if (error.code === 'SUPPLIER_REQUEST_CANCELLED') {
+        logger.info('Amadeus flight search cancelled', this.describeFailure(error));
+      } else {
+        logger.error('Amadeus flight search failed', { ...this.describeFailure(error), params });
+      }
+      if (params.throwOnError === false) return [];
+      throw error;
     }
   }
 
   /**
    * Get flight status
    */
-  async getFlightStatus(params: {
-    carrierCode: string;
-    flightNumber: string;
-    scheduledDepartureDate: string;
-  }): Promise<AmadeusFlightStatus | null> {
+  async getFlightStatus(
+    params: {
+      carrierCode: string;
+      flightNumber: string;
+      scheduledDepartureDate: string;
+    },
+    options: SupplierCallOptions = {},
+  ): Promise<AmadeusFlightStatus | null> {
     try {
-      const token = await this.authenticate();
-
-      const response = await this.executeWithResilience('getFlightStatus', async () => {
-        return this.axiosInstance.get<{
-          data: AmadeusFlightStatus[];
-        }>('/v2/schedule/flights', {
-          params: {
-            carrierCode: params.carrierCode,
-            flightNumber: params.flightNumber,
-            scheduledDepartureDate: params.scheduledDepartureDate,
-          },
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-      });
-
-      this.requestCount++;
+      const response = await this.authorizedGet<{ data: AmadeusFlightStatus[] }>(
+        'getFlightStatus',
+        '/v2/schedule/flights',
+        {
+          carrierCode: params.carrierCode,
+          flightNumber: params.flightNumber,
+          scheduledDepartureDate: params.scheduledDepartureDate,
+        },
+        options,
+      );
 
       if (response.data.data && response.data.data.length > 0) {
         logger.debug('Amadeus flight status retrieved', {
@@ -239,9 +353,9 @@ export class AmadeusAnalyticsClient {
       }
 
       return null;
-    } catch (error) {
+    } catch (cause) {
       logger.error('Amadeus flight status request failed', {
-        error: error instanceof AxiosError ? error.message : String(error),
+        ...this.describeFailure(toSupplierError(cause, 'getFlightStatus')),
         params,
       });
       return null;
@@ -251,27 +365,22 @@ export class AmadeusAnalyticsClient {
   /**
    * Get airport details (for terminal, gate information)
    */
-  async getAirportDetails(airportCode: string): Promise<Record<string, any> | null> {
+  async getAirportDetails(
+    airportCode: string,
+    options: SupplierCallOptions = {},
+  ): Promise<Record<string, any> | null> {
     try {
-      const token = await this.authenticate();
+      const response = await this.authorizedGet<{ data?: Record<string, any>[] }>(
+        'getAirportDetails',
+        '/v1/reference-data/locations',
+        { subType: 'AIRPORT', keyword: airportCode },
+        options,
+      );
 
-      const response = await this.executeWithResilience('getAirportDetails', async () => {
-        return this.axiosInstance.get('/v1/reference-data/locations', {
-          params: {
-            subType: 'AIRPORT',
-            keyword: airportCode,
-          },
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-      });
-
-      this.requestCount++;
       return response.data.data?.[0] || null;
-    } catch (error) {
+    } catch (cause) {
       logger.error('Amadeus airport details request failed', {
-        error: error instanceof AxiosError ? error.message : String(error),
+        ...this.describeFailure(toSupplierError(cause, 'getAirportDetails')),
         airportCode,
       });
       return null;
@@ -349,12 +458,6 @@ export class AmadeusAnalyticsClient {
    * Get circuit breaker status
    */
   getCircuitBreakerStatus() {
-    if (typeof (this.circuitBreaker as any).getStatus === 'function') {
-      return this.circuitBreaker.getStatus();
-    }
-
-    return {
-      state: this.circuitBreaker.getState(),
-    };
+    return this.circuitBreaker.getStatus();
   }
 }

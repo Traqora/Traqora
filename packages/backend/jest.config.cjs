@@ -12,6 +12,7 @@ module.exports = {
     },
   },
   moduleNameMapper: {
+    '^@sentry/profiling-node$': '<rootDir>/tests/mocks/sentryProfilingNode.ts',
     '^.*/src/index$': '<rootDir>/tests/mock-index.ts',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^@tests/(.*)$': '<rootDir>/tests/$1',

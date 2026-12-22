@@ -7,6 +7,7 @@ import { Booking } from "../../db/entities/Booking";
 import { logger } from "../../utils/logger";
 import { seatAvailabilityService } from "../../services/seatAvailabilityService";
 import { inflightServicesService } from "../../services/inflightServicesService";
+import { getBookingForRequester } from "../../middleware/bookingAccess";
 
 const router = Router();
 
@@ -114,6 +115,7 @@ router.post(
       return res.status(400).json({ error: parsed.error.flatten() });
 
     const { flightId, seatNumber, bookingId } = parsed.data;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
     await seatAvailabilityService.lockSeat(flightId, seatNumber, bookingId);
 
     return res.json({
@@ -140,6 +142,7 @@ router.post(
       return res.status(400).json({ error: parsed.error.flatten() });
 
     const { flightId, seatNumber, bookingId } = parsed.data;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
     await seatAvailabilityService.releaseSeatLock(
       flightId,
       seatNumber,
@@ -170,13 +173,9 @@ router.post(
 
     const { bookingId, seatNumber, preference } = parsed.data;
 
-    // Get booking to access flight ID
-    const booking = await AppDataSource.getRepository(Booking).findOne({
-      where: { id: bookingId },
-      relations: ["flight"],
-    });
-
-    if (!booking) return res.status(404).json({ error: "Booking not found" });
+    // Resolve the booking only if it belongs to the authenticated wallet;
+    // otherwise respond 404 so booking ids cannot be probed.
+    const booking = await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
 
     // Calculate seat price
     const availability = await seatAvailabilityService.getSeatAvailability(
@@ -313,6 +312,7 @@ router.post(
       return res.status(400).json({ error: parsed.error.flatten() });
 
     const { bookingId, meals } = parsed.data;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
     const mealOrders = await inflightServicesService.addMeals(bookingId, meals);
 
     logger.info("Meals added to booking", { bookingId, count: meals.length });
@@ -338,6 +338,7 @@ router.post(
       return res.status(400).json({ error: parsed.error.flatten() });
 
     const { bookingId, wifi } = parsed.data;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
     const wifiOrders = await inflightServicesService.addWiFi(bookingId, wifi);
 
     logger.info("WiFi added to booking", { bookingId, count: wifi.length });
@@ -363,6 +364,7 @@ router.post(
       return res.status(400).json({ error: parsed.error.flatten() });
 
     const { bookingId, baggage } = parsed.data;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
     const baggageOrders = await inflightServicesService.addBaggage(
       bookingId,
       baggage,
@@ -394,6 +396,7 @@ router.post(
       return res.status(400).json({ error: parsed.error.flatten() });
 
     const { bookingId, entertainment } = parsed.data;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
     const entertainmentOrders = await inflightServicesService.addEntertainment(
       bookingId,
       entertainment,
@@ -420,6 +423,7 @@ router.get(
   "/inflight/:bookingId",
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    await getBookingForRequester(req.params.bookingId, req, ["passenger", "flight"]);
     const services = await inflightServicesService.getBookingServices(
       req.params.bookingId,
     );
@@ -441,6 +445,7 @@ router.post(
     if (!bookingId) {
       return res.status(400).json({ error: "bookingId is required" });
     }
+    await getBookingForRequester(String(bookingId), req, ["passenger", "flight"]);
 
     const services =
       await inflightServicesService.getBookingServices(bookingId);
@@ -459,6 +464,7 @@ router.delete(
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
     const { bookingId, serviceType, serviceId } = req.params;
+    await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
 
     await inflightServicesService.removeService(
       bookingId,
@@ -504,9 +510,7 @@ router.post(
 
     const { bookingId, services } = parsed.data;
     const bookingRepo = AppDataSource.getRepository(Booking);
-    const booking = await bookingRepo.findOne({ where: { id: bookingId } });
-
-    if (!booking) return res.status(404).json({ error: "Booking not found" });
+    const booking = await getBookingForRequester(bookingId, req, ["passenger", "flight"]);
 
     const meta: Record<string, unknown> = (booking as any).metadata ?? {};
     const existing: unknown[] = Array.isArray(meta.inflightServices)

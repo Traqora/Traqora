@@ -5,10 +5,10 @@ Implements **issue #749**.
 
 ## Why
 
-`npm run db:seed` inserts four rows: one admin, one wallet, the static flight
-list and a single booking. That is enough for a unit test and not enough to
-exercise staging — there is no way to look at a bookings list, a refund queue or
-a failed-payment dashboard and see anything plausible in it.
+`npm run db:seed:dev` inserts a fixed set of synthetic local-only wallet users,
+flights, passengers, and bookings. It refuses to run unless `NODE_ENV=development`
+and creates no admin login or payment credentials. Staging data uses the guarded
+`npm run db:seed:staging` workflow described below.
 
 This seeder generates a configurable volume of flights, passengers and bookings
 with realistic status distributions, so those screens have data behind them

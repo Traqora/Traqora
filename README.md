@@ -1,5 +1,10 @@
 # Traqora – Decentralized Travel Booking on Stellar
 //WIP
+
+The v1 product boundaries, traveler/operator roles, and supported booking
+journey are documented in [V1 Product Scope](docs/V1_PRODUCT_SCOPE.md) and the
+[V1 Booking State Machine](docs/V1_BOOKING_STATE_MACHINE.md).
+
 Traqora is a decentralized travel booking platform that allows users to book flights directly using blockchain technology on the Stellar ecosystem.
 
 ## What is Traqora?
@@ -11,17 +16,21 @@ Key benefits include:
 - Low transaction fees
 - Direct user-to-airline interactions
 - Automated refunds, cancellations, and dispute resolution via smart contracts
+- Idempotent supplier booking submissions to prevent duplicate execution (Issue #1095)
 
 ## Features
 
 ### Flight Booking
-Users can search and book flights directly with airlines.
+Users can search and book flights directly with airlines, supported by idempotent supplier references and automatic reconciliation to prevent duplicate submissions.
 
 ### Smart Contract Management
 All bookings are handled through secure Soroban-based smart contracts on the Stellar network.
 
 ### Crypto Payments
 Payments can be made using stablecoins or native tokens on the Stellar platform.
+
+### Booking Lifecycle Recovery & Refund Automation
+Detailed operational documentation for booking failure recovery (supplier timeout, payment pending, contract pending, and partial completion) is available in [docs/operations/BOOKING_LIFECYCLE_RECOVERY.md](docs/operations/BOOKING_LIFECYCLE_RECOVERY.md).
 
 ### Refund Automation
 Cancellations and refund processes are automatically executed via smart contracts, ensuring fast and fair resolutions.
@@ -154,19 +163,19 @@ For deployment procedures see [docs/deployment-guide.md](./docs/deployment-guide
 
 ## Local Development with Docker
 
-For a quick and easy setup of the entire development environment (including PostgreSQL, Redis, and a local Stellar node), we recommend using Docker Compose.
+For the complete local stack, Docker Compose starts PostgreSQL and Redis first, then the standalone Stellar node, backend, and client. PostgreSQL, Redis, and the Stellar node are required by the default backend path; the frontend client and opt-in Redis Cluster profile are optional.
 
 Refer to the [DOCKER_SETUP.md](./DOCKER_SETUP.md) for detailed instructions.
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ## Installation & Setup
 
 Before you begin, ensure the following tools are installed on your machine:
 - [Stellar CLI](https://developers.stellar.org/docs/tools/developer-shells) (to interact with the Stellar network)
-- Node.js (v18 or higher)
+- Node.js 20.19.0 (see `.nvmrc`) and npm 10.8.2 (see `package.json`)
 - Git (to clone and manage the repository)
 - Docker & Docker Compose (optional, for local infrastructure dependencies)
 
@@ -193,19 +202,31 @@ Open these files and configure the environment variables as needed. Refer to the
 
 For a single table of every variable with its type, default and description, see the [Environment Variable Reference](./docs/ENV_REFERENCE.md). It is generated from the `env.example` files. See [packages/backend/docs/ENV_DOCS.md](./packages/backend/docs/ENV_DOCS.md) for how to add a variable.
 
+`env.example` contains local development defaults. [`env.production.example`](./env.production.example) shows production endpoints and required variable names with deliberately invalid placeholders; inject real secrets through the deployment secret manager. The v1 wallet/email identity boundary is documented in [Identity and Accounts](./docs/IDENTITY_AND_ACCOUNTS.md).
+
 ### Step 3: Install Dependencies
 
-From the repository root, install dependencies for the entire monorepo:
+From the repository root, install the locked dependencies for the entire monorepo:
 ```bash
-npm install
+npm ci
 ```
+
+Run the local environment check to verify runtimes, dependencies, Compose configuration, and required variable names without displaying secret values:
+```bash
+npm run check:local
+```
+
+After migrations are applied, add the repeatable local fixtures with `NODE_ENV=development npm run db:seed:dev --workspace=packages/backend`. For restart, migration recovery, or a full local reset, follow [Local Reset and Recovery](./docs/operations/LOCAL_RESET_RECOVERY.md).
 
 ### Step 4: Run the Application
 
 To run both the backend and client packages in development mode:
 ```bash
+docker compose up -d db redis stellar
 npm run dev
 ```
+
+Compose health checks gate backend startup on PostgreSQL, Redis, and Stellar. Check readiness with `docker compose ps`; each of those services should report `healthy` before debugging application startup.
 
 Alternatively, you can run individual packages:
 ```bash

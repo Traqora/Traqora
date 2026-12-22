@@ -26,6 +26,7 @@ describe('requestLogger (issue #737 request-id correlation)', () => {
 
     expect(res.locals.requestId).toBeDefined();
     expect(typeof res.locals.requestId).toBe('string');
+    expect(res.setHeader).toHaveBeenCalledWith('X-Correlation-ID', res.locals.requestId);
     expect(next).toHaveBeenCalled();
   });
 
@@ -52,7 +53,34 @@ describe('requestLogger (issue #737 request-id correlation)', () => {
     requestLogger(req, res, next);
 
     expect(res.locals.requestId).toBe('custom-correlation-id');
+    expect(res.setHeader).toHaveBeenCalledWith('X-Correlation-ID', 'custom-correlation-id');
     expect(next).toHaveBeenCalled();
+  });
+
+  it('replaces malformed or oversized correlation IDs', () => {
+    const req = {
+      method: 'GET',
+      originalUrl: '/test',
+      url: '/test',
+      headers: { 'x-correlation-id': 'bad\r\nvalue' },
+      query: {},
+      body: {},
+      ip: '127.0.0.1',
+    } as any;
+    const res = {
+      statusCode: 200,
+      setHeader: jest.fn(),
+      json: jest.fn(),
+      send: jest.fn(),
+      on: jest.fn(),
+      locals: {},
+    } as any;
+
+    requestLogger(req, res, jest.fn());
+
+    expect(res.locals.requestId).not.toBe('bad\r\nvalue');
+    expect(res.locals.requestId).toMatch(/^[a-f0-9-]{36}$/i);
+    expect(res.setHeader).toHaveBeenCalledWith('X-Correlation-ID', res.locals.requestId);
   });
 
   it('sets both requestId and correlationId in the payload', () => {
