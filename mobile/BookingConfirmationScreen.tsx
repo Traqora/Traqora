@@ -27,6 +27,11 @@ function formatSegmentTime(localTime: string | undefined, isoTime: string, timeZ
   return timeZone ? `${base} (${timeZone})` : base;
 }
 
+function formatSegmentTime(localTime: string | undefined, isoTime: string, timeZone: string | undefined): string {
+  const base = localTime ?? isoTime;
+  return timeZone ? `${base} (${timeZone})` : base;
+}
+
 export type NotificationChannel = 'push' | 'email' | 'sms';
 
 interface BookingConfirmationProps {
@@ -36,6 +41,8 @@ interface BookingConfirmationProps {
   totalAmount: string;
   transactionHash?: string;
   onViewDashboard?: () => void;
+  /** Optional human-readable separate-ticket risk explanation. */
+  selfTransferExplanation?: string;
   /** Optional handler to download/export booking confirmation document. */
   onDownloadConfirmation?: () => void;
   /** Optional human-readable separate-ticket risk explanation. */
@@ -64,6 +71,7 @@ export default function BookingConfirmationScreen({
   totalAmount,
   transactionHash,
   onViewDashboard,
+  selfTransferExplanation,
   onDownloadConfirmation,
   selfTransferExplanation,
   notificationPreferences = ['push', 'email'],

@@ -1308,9 +1308,3 @@ export const apiClient = {
     }
   },
 
-
-    } catch (error: any) {
-      return { success: false, error: { message: error.message } }
-    }
-  },
-
