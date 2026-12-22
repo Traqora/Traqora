@@ -183,8 +183,10 @@ truth is `getSearchUiState()` in
 derives its branches from it, and `app/search/page.tsx` feeds the raw signals.
 
 **States:** `idle` (no search submitted this session), `loading` (first results
-still in flight), `success` (results on screen), `empty` (search completed, no
-matches), `error` (the most recent attempt failed).
+still in flight), `success` (complete results on screen), `empty` (all queried
+providers responded but no matches), `partial` (some providers failed and
+available offers remain incomplete), and `error` (the search failed without a
+usable partial response).
 
 **Inputs / outputs:**
 
@@ -194,14 +196,16 @@ matches), `error` (the most recent attempt failed).
 | `isLoading` | The request is in flight |
 | `error` | Error message of the most recent attempt, or `null` |
 | `resultCount` | Results currently held (may include cached results) |
+| `providerResultsComplete` | `false` when a failover provider failed; omitted for older/cache responses |
 
 | Precedence | Condition | State |
 | --- | --- | --- |
-| 1 | `error` is not `null` | `error` |
-| 2 | `isLoading` and `resultCount === 0` | `loading` |
-| 3 | `resultCount === 0`, `hasSearched` true | `empty` |
-| 3′ | `resultCount === 0`, `hasSearched` false | `idle` |
-| 4 | `resultCount > 0` | `success` |
+| 1 | `providerResultsComplete` is `false` | `partial` |
+| 2 | `error` is not `null` | `error` |
+| 3 | `isLoading` and `resultCount === 0` | `loading` |
+| 4 | `resultCount === 0`, `hasSearched` true | `empty` |
+| 4′ | `resultCount === 0`, `hasSearched` false | `idle` |
+| 5 | `resultCount > 0` | `success` |
 
 **Error cases and behaviors operators/contributors should expect:**
 
@@ -213,6 +217,16 @@ search") instead of a misleading "No flights found" empty state.
 - *Stale responses*: `useFlightSearch` issues a monotonic request token and
   discards any response (success or failure) from a superseded search, so the
   newest request always wins and no stale `isLoading` flag leaks.
+- *Incomplete provider responses*: available offers remain visible with a
+  warning and a retry action. If no offers were returned, the UI explains that
+  the response is incomplete rather than claiming there are no flights. The
+  v1 API includes provider counts only; supplier names and failure details are
+  never shown.
+- *Keyboard and screen reader*: airport suggestions support arrow-key
+  navigation, Enter selection, Escape dismissal, and active-option
+  announcements. Search controls have explicit accessible names; result
+  counts, loading, errors, and incomplete-response changes are announced, and
+  sort selection uses the shared keyboard-operable Select control.
 - Regression tests live in `packages/client/tests/flight-search-states.test.tsx`
   (contract + list states) and
   `packages/client/tests/use-flight-search-race.test.ts` (request ordering).

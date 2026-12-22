@@ -106,6 +106,12 @@ import { CursorPaginationMeta } from './pagination';
 export interface FlightSearchResponse {
   data: EnrichedFlight[];
   pagination: CursorPaginationMeta;
+  /** Counts only; deliberately excludes supplier names and failure details. */
+  provider_results?: {
+    complete: boolean;
+    succeeded: number;
+    failed: number;
+  };
 }
 
 /**

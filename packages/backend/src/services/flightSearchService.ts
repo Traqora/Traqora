@@ -170,6 +170,7 @@ export class FlightSearchService {
     options: FlightSearchOptions
   ): Promise<FlightSearchResponse> {
     const { offset, keyset } = decodeCursor(normalizedCriteria.cursor, normalizedCriteria);
+    let providerResults: FlightSearchResponse['provider_results'];
     const report = (stage: FlightSearchStage, progress: number, message?: string) => {
       options.onProgress?.({ stage, progress, message });
     };
@@ -180,7 +181,13 @@ export class FlightSearchService {
         limit: normalizedCriteria.pageSize + 1,
         offset,
         cursor: keyset,
-      }, options)
+      }, {
+        ...options,
+        onProviderResults: (summary) => {
+          providerResults = summary;
+          options.onProviderResults?.(summary);
+        },
+      })
     );
     report('provider_search', 0.6, `${flights.length} offer(s) retrieved`);
 
@@ -254,6 +261,7 @@ export class FlightSearchService {
         has_more: hasMore,
         page_size: normalizedCriteria.pageSize,
       },
+      ...(providerResults && { provider_results: providerResults }),
     };
 
     return response;

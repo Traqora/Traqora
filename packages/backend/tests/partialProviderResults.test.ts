@@ -49,6 +49,32 @@ describe('FlightSearchService provider_results (#913)', () => {
     },
   };
 
+  it('marks a successful first-provider response complete', async () => {
+    const provider = new FailoverFlightDataProvider([
+      {
+        name: 'primary',
+        provider: { search: jest.fn().mockResolvedValue([makeFlight('complete')]) },
+      },
+      {
+        name: 'secondary',
+        provider: { search: jest.fn() },
+      },
+    ]);
+    const service = new FlightSearchService(
+      {} as FlightRepository,
+      new InMemorySearchCache('complete-provider-results'),
+      30,
+      provider,
+      registry,
+      0.1,
+    );
+
+    const response = await service.searchFlights(criteria);
+
+    expect(response.provider_results).toEqual({ complete: true, succeeded: 1, failed: 0 });
+    expect(response.data.map((flight) => flight.id)).toEqual(['complete']);
+  });
+
   it('exposes a counts-only partial signal when one upstream provider fails', async () => {
     const provider = new FailoverFlightDataProvider([
       {

@@ -105,6 +105,11 @@ export class FailoverFlightDataProvider implements OffchainFlightDataProvider {
         const flights = await provider.search(criteria, pagination, options);
         const latencyMs = Date.now() - startedAt;
         attempts.push({ provider: name, succeeded: true, latencyMs });
+        options.onProviderResults?.({
+          complete: attempts.length === 1,
+          succeeded: 1,
+          failed: attempts.length - 1,
+        });
         if (attempts.length > 1) {
           logger.warn('Flight provider failover succeeded (#779)', {
             providerUsed: name,

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, type KeyboardEvent } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
@@ -13,17 +13,34 @@ import { apiClient, type Airport } from "@/lib/api"
 import { useDebounce } from "@/hooks/use-debounce"
 import { ArrowUpDown, Calendar, Loader2, MapPin, Plane, Repeat, Search, Users } from "lucide-react"
 
+const calendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a valid date").refine((value) => {
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}, "Enter a valid calendar date")
+
 const searchFormSchema = z.object({
   tripType: z.enum(["roundtrip", "oneway"]),
   from: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a valid origin airport"),
   to: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a valid destination airport"),
-  departure: z.string().min(1, "Departure date is required"),
+  departure: calendarDateSchema,
   return: z.string().optional(),
   passengers: z.string().min(1, "Number of passengers is required"),
   class: z.enum(["economy", "premium_economy", "business", "first"]),
 }).superRefine(({ from, to }, ctx) => {
   if (from && to && from === to) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "Choose a different destination airport" })
+  }
+}).superRefine(({ tripType, departure, return: returnDate }, ctx) => {
+  if (tripType === "roundtrip" && !returnDate) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["return"], message: "Return date is required for a round trip" })
+  }
+  if (returnDate) {
+    const parsedReturn = calendarDateSchema.safeParse(returnDate)
+    if (!parsedReturn.success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["return"], message: "Enter a valid return date" })
+    } else if (returnDate <= departure) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["return"], message: "Return date must follow departure" })
+    }
   }
 })
 
@@ -43,6 +60,8 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
   const [toSuggestions, setToSuggestions] = useState<Airport[]>([])
   const [isFromLoading, setIsFromLoading] = useState(false)
   const [isToLoading, setIsToLoading] = useState(false)
+  const [activeFromSuggestion, setActiveFromSuggestion] = useState(-1)
+  const [activeToSuggestion, setActiveToSuggestion] = useState(-1)
 
 
   const form = useForm<SearchFormData>({
@@ -143,8 +162,34 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
     form.setValue(field, code, { shouldValidate: true, shouldDirty: true })
     if (field === "from") {
       setShowFromSuggestions(false)
+      setActiveFromSuggestion(-1)
     } else {
       setShowToSuggestions(false)
+      setActiveToSuggestion(-1)
+    }
+  }
+
+  const handleAirportKeyDown = (event: KeyboardEvent<HTMLInputElement>, field: "from" | "to") => {
+    const suggestions = field === "from" ? fromSuggestions : toSuggestions
+    const activeIndex = field === "from" ? activeFromSuggestion : activeToSuggestion
+    const setActiveIndex = field === "from" ? setActiveFromSuggestion : setActiveToSuggestion
+    const setSuggestionsOpen = field === "from" ? setShowFromSuggestions : setShowToSuggestions
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (suggestions.length === 0) return
+      event.preventDefault()
+      setSuggestionsOpen(true)
+      const direction = event.key === "ArrowDown" ? 1 : -1
+      setActiveIndex((current) => (current < 0
+        ? (direction > 0 ? 0 : suggestions.length - 1)
+        : (current + direction + suggestions.length) % suggestions.length))
+    } else if (event.key === "Enter" && activeIndex >= 0) {
+      event.preventDefault()
+      const selected = suggestions[activeIndex]
+      if (selected) selectAirport(selected.code, field)
+    } else if (event.key === "Escape") {
+      setSuggestionsOpen(false)
+      setActiveIndex(-1)
     }
   }
 
@@ -158,7 +203,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
     <Card className="shadow-lg border-0 bg-card/50 backdrop-blur-sm">
       <CardContent className="p-6">
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
+          <form id="search-form" onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
             {/* Trip Type Selector */}
             <div className="flex gap-2 mb-4">
               <FormField
@@ -167,7 +212,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                 render={({ field }) => (
                   <FormItem className="flex-1">
                     <FormControl>
-                      <div className="flex gap-2 p-1 bg-muted rounded-lg">
+                      <div className="flex gap-2 p-1 bg-muted rounded-lg" role="group" aria-label="Trip type">
                         <button
                           type="button"
                           className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-all ${
@@ -176,6 +221,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                           onClick={() => form.setValue("tripType", "roundtrip")}
+                          aria-pressed={field.value === "roundtrip"}
                         >
                           <Repeat className="h-4 w-4" />
                           Round Trip
@@ -188,6 +234,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                           onClick={() => form.setValue("tripType", "oneway")}
+                          aria-pressed={field.value === "oneway"}
                         >
                           <Plane className="h-4 w-4" />
                           One Way
@@ -217,17 +264,22 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           className="pl-10 uppercase"
                           maxLength={3}
                           aria-label="Origin Airport Code"
+                          role="combobox"
                           aria-autocomplete="list"
+                          aria-haspopup="listbox"
                           aria-expanded={showFromSuggestions}
                           aria-controls="from-airport-suggestions"
+                          aria-activedescendant={activeFromSuggestion >= 0 ? `from-airport-option-${fromSuggestions[activeFromSuggestion]?.code}` : undefined}
                           onFocus={() => setShowFromSuggestions(true)}
                           onBlur={() => setTimeout(() => setShowFromSuggestions(false), 200)}
                           onChange={(e) => {
                             field.onChange(e.target.value.toUpperCase())
+                            setActiveFromSuggestion(-1)
                           }}
+                          onKeyDown={(event) => handleAirportKeyDown(event, "from")}
                         />
                         {showFromSuggestions && (
-                          <div id="from-airport-suggestions" role="listbox" className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
+                          <div id="from-airport-suggestions" role="listbox" aria-label="Origin airport suggestions" className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
                             {isFromLoading ? (
                               <div role="status" className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center">
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -237,7 +289,13 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                               fromSuggestions.map((airport) => (
                                 <button
                                   key={airport.code}
+                                  id={`from-airport-option-${airport.code}`}
                                   type="button"
+                                  role="option"
+                                  aria-selected={activeFromSuggestion === fromSuggestions.indexOf(airport)}
+                                  tabIndex={-1}
+                                  onMouseEnter={() => setActiveFromSuggestion(fromSuggestions.indexOf(airport))}
+                                  onMouseLeave={() => setActiveFromSuggestion(-1)}
                                   className="w-full px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground text-sm"
                                   onMouseDown={(e) => {
                                     e.preventDefault()
@@ -279,14 +337,19 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           className="pl-10 uppercase"
                           maxLength={3}
                           aria-label="Destination Airport Code"
+                          role="combobox"
                           aria-autocomplete="list"
+                          aria-haspopup="listbox"
                           aria-expanded={showToSuggestions}
                           aria-controls="to-airport-suggestions"
+                          aria-activedescendant={activeToSuggestion >= 0 ? `to-airport-option-${toSuggestions[activeToSuggestion]?.code}` : undefined}
                           onFocus={() => setShowToSuggestions(true)}
                           onBlur={() => setTimeout(() => setShowToSuggestions(false), 200)}
                           onChange={(e) => {
                             field.onChange(e.target.value.toUpperCase())
+                            setActiveToSuggestion(-1)
                           }}
+                          onKeyDown={(event) => handleAirportKeyDown(event, "to")}
                         />
                         <Button
                           type="button"
@@ -299,7 +362,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                           <ArrowUpDown className="h-4 w-4" />
                         </Button>
                         {showToSuggestions && (
-                          <div id="to-airport-suggestions" role="listbox" className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
+                          <div id="to-airport-suggestions" role="listbox" aria-label="Destination airport suggestions" className="absolute top-full left-0 right-0 z-50 mt-1 bg-popover border rounded-md shadow-lg max-h-60 overflow-auto">
                             {isToLoading ? (
                               <div role="status" className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center">
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -309,7 +372,13 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                               toSuggestions.map((airport) => (
                                 <button
                                   key={airport.code}
+                                  id={`to-airport-option-${airport.code}`}
                                   type="button"
+                                  role="option"
+                                  aria-selected={activeToSuggestion === toSuggestions.indexOf(airport)}
+                                  tabIndex={-1}
+                                  onMouseEnter={() => setActiveToSuggestion(toSuggestions.indexOf(airport))}
+                                  onMouseLeave={() => setActiveToSuggestion(-1)}
                                   className="w-full px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground text-sm"
                                   onMouseDown={(e) => {
                                     e.preventDefault()
@@ -395,7 +464,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                     <FormLabel className="text-sm font-medium">Passengers</FormLabel>
                     <Select onValueChange={field.onChange} defaultValue={field.value}>
                       <FormControl>
-                        <SelectTrigger>
+                        <SelectTrigger aria-label="Passengers">
                           <Users className="h-4 w-4 mr-2" />
                           <SelectValue />
                         </SelectTrigger>
@@ -450,7 +519,7 @@ export function SearchForm({ onSearch, isLoading = false, initialValues }: Searc
                     <FormLabel className="text-sm font-medium">Cabin Class</FormLabel>
                     <Select onValueChange={field.onChange} defaultValue={field.value}>
                       <FormControl>
-                        <SelectTrigger className="w-full sm:w-48">
+                        <SelectTrigger className="w-full sm:w-48" aria-label="Cabin class">
                           <Plane className="h-4 w-4 mr-2" />
                           <SelectValue />
                         </SelectTrigger>

@@ -55,6 +55,20 @@ describe('useFlightSearch request ordering (issue #672)', () => {
     expect(result.current.flights.map((f) => f.id)).toEqual(['new'])
   })
 
+  it('retains the privacy-safe provider completeness summary for partial results', async () => {
+    jest.spyOn(apiClient, 'searchFlights').mockResolvedValue({
+      success: true,
+      data: [flight('available')],
+      provider_results: { complete: false, succeeded: 1, failed: 1 },
+    } as any)
+
+    const { result } = renderHook(() => useFlightSearch())
+    await act(async () => result.current.searchFlights(requestA))
+
+    expect(result.current.providerResults).toEqual({ complete: false, succeeded: 1, failed: 1 })
+    expect(result.current.flights.map((item) => item.id)).toEqual(['available'])
+  })
+
   it('failure mode: a superseded slow response must not overwrite the newer failure state or surface a stale loading flag', async () => {
     jest
       .spyOn(apiClient, 'searchFlights')

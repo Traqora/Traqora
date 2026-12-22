@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef } from "react";
-import { apiClient, Flight, SearchFlightsRequest } from "@/lib/api";
+import { apiClient, Flight, ProviderResultsSummary, SearchFlightsRequest } from "@/lib/api";
 import { useSocket } from "@/hooks/use-socket";
 import { toast } from "sonner";
 import {
@@ -25,6 +25,7 @@ export function useFlightSearch() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isFromCache, setIsFromCache] = useState(false);
+  const [providerResults, setProviderResults] = useState<ProviderResultsSummary | null>(null);
   // Monotonic request token (issue #672): only the most recent search may mutate state.
   const searchTokenRef = useRef(0);
   const { manager, connected } = useSocket();
@@ -34,6 +35,7 @@ export function useFlightSearch() {
     setIsLoading(true);
     setError(null);
     setIsFromCache(false);
+    setProviderResults(null);
 
     const query = toSearchQuery(params);
 
@@ -66,6 +68,7 @@ export function useFlightSearch() {
       if (isSuperseded()) return;
       if (response.success && response.data) {
         setFlights(response.data);
+        setProviderResults(response.provider_results ?? null);
         cacheSearchResults(query, response.data);
       } else if (!useCacheFallback()) {
         setError(response.error?.message || "Failed to fetch flights");
@@ -112,5 +115,6 @@ export function useFlightSearch() {
     searchFlights,
     isConnected: connected,
     isFromCache,
+    providerResults,
   };
 }

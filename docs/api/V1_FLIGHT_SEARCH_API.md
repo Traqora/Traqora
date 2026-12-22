@@ -51,6 +51,20 @@ Only `tripType: "one_way"` is accepted on these endpoints; use the round-trip
 endpoint for a return journey. Unsupported combinations return HTTP 400 with
 code `UNSUPPORTED_SEARCH_COMBINATION`.
 
+When failover search succeeds after one or more providers fail, the response
+may also include `provider_results: { complete, succeeded, failed }`. This
+summary contains counts only; it does not expose provider names or failure
+details. `complete: false` means the returned offers may not represent all
+available inventory. Clients should retain the offers, identify them as
+incomplete, and offer a retry rather than presenting them as a complete result
+set. When every provider fails, the endpoint returns the documented supplier
+error instead of an empty successful result.
+
+Price and duration sorting are stable across pages: ties use the original
+flight identifier in ascending order, independent of sort direction. Supplier
+offer identifiers remain unchanged in each returned flight and are not used as
+global flight identifiers.
+
 ## Round-trip search
 
 `POST /api/v1/flights/search/round-trip` accepts the one-way search fields plus

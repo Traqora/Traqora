@@ -69,8 +69,9 @@ describe('ResultsList', () => {
   })
 
   it('shows the empty state when a search returns no results', () => {
+    const onClearFilters = jest.fn()
     render(
-      <ResultsList {...baseProps} flights={[]} totalResults={0} searchQuery="CDG" />,
+      <ResultsList {...baseProps} flights={[]} totalResults={0} searchQuery="CDG" onClearFilters={onClearFilters} />,
     )
 
     expect(screen.getByText('No flights found')).toBeInTheDocument()
@@ -78,7 +79,7 @@ describe('ResultsList', () => {
       screen.getByText('No flights match your search criteria for "CDG"'),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Clear Filters' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'New Search' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'New Search' })).toHaveAttribute('href', '/#search-form')
   })
 
   it('renders the result count and a flight card per flight', () => {
@@ -97,20 +98,16 @@ describe('ResultsList', () => {
       <ResultsList {...baseProps} onSortChange={onSortChange} />,
     )
 
-    const sortButton = screen.getByRole('button', { name: /sort results/i })
-    expect(screen.queryByText('Duration')).not.toBeInTheDocument()
-
-    fireEvent.click(sortButton)
-    expect(screen.getByText('Duration')).toBeInTheDocument()
-
-    fireEvent.click(screen.getAllByRole('button', { name: /low to high/i })[1])
+    const sortControl = screen.getByRole('combobox', { name: /sort results/i })
+    fireEvent.keyDown(sortControl, { key: 'ArrowDown' })
+    fireEvent.click(screen.getByRole('option', { name: 'Duration: shortest first' }))
     expect(onSortChange).toHaveBeenCalledWith('duration', 'asc')
   })
 
   it('does not render sort controls without an onSortChange handler', () => {
     render(<ResultsList {...baseProps} />)
 
-    expect(screen.queryByRole('button', { name: /sort results/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: /sort results/i })).not.toBeInTheDocument()
   })
 
   it('calls onLoadMore when there are more results, and shows the loading-more state', () => {

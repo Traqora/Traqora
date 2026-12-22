@@ -158,6 +158,24 @@ describe("Amadeus search adapter (#1042)", () => {
     expect(await ids(2)).toEqual(["a"]);
   });
 
+  it("sorts by price and duration deterministically while preserving supplier offer ids", async () => {
+    const offers = [
+      offer("provider-z", { number: "200", total: "300", duration: "PT8H" }),
+      offer("provider-a", { number: "100", total: "200", duration: "PT7H" }),
+      offer("provider-middle", { number: "150", total: "300", duration: "PT8H" }),
+    ];
+    const { search } = setup(offers);
+
+    expect((await search({ sortBy: "price" })).map((flight) => flight.providerOfferId))
+      .toEqual(["provider-a", "provider-middle", "provider-z"]);
+    expect((await search({ sortBy: "price", sortOrder: "desc" })).map((flight) => flight.providerOfferId))
+      .toEqual(["provider-middle", "provider-z", "provider-a"]);
+    expect((await search({ sortBy: "duration" })).map((flight) => flight.providerOfferId))
+      .toEqual(["provider-a", "provider-middle", "provider-z"]);
+    expect((await search({ sortBy: "duration", sortOrder: "desc" })).map((flight) => flight.providerOfferId))
+      .toEqual(["provider-middle", "provider-z", "provider-a"]);
+  });
+
   it("keeps the cheapest fare of an itinerary but separates connections", async () => {
     const { search } = setup([
       offer("flex", { total: "700" }),
