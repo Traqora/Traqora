@@ -50,6 +50,44 @@ but **not** paid.
 - Searches are recorded only for signed-in users, so bookings can outnumber searches. In that
   case the rate is reported as calculated and can go above 100. It is not capped.
 
+## Definitions
+
+Each metric is defined below. Every count uses the same window, `[from, to)`, and the same
+`createdAt` cut-off.
+
+| Metric | Numerator | Denominator | Notes |
+|--------|-----------|-------------|-------|
+| `search` count | Rows in `search_history_entries` | None | Signed-in searches only |
+| `book` count | Rows in `bookings` | None | Every status, including cancelled |
+| `pay` count | `bookings` rows with a paid status | None | Cohort by booking `createdAt`, not by payment time |
+| Conversion from previous (`book`) | `book` count | `search` count | Percent, one decimal. `null` if the denominator is 0 |
+| Conversion from previous (`pay`) | `pay` count | `book` count | Percent, one decimal. `null` if the denominator is 0 |
+| Drop-off from previous | `100 - conversionFromPrevious` | None | `null` when conversion is `null` |
+| `overallConversionRate` | `pay` count | `search` count | Not capped. Can exceed 100 |
+
+A booking is counted by when it was created. A booking created in the window and paid after
+it is still counted in `pay` for this window, and a booking paid in the window but created
+before it is not counted.
+
+## Cancellations and refunds
+
+The funnel decides each booking's treatment from its current `status`. It does not keep a
+history of status changes.
+
+| Status | `book` | `pay` | Why |
+|--------|--------|-------|-----|
+| `created`, `awaiting_payment`, `payment_processing`, `failed` | Counted | Not counted | Never paid |
+| `cancelled` | Counted | Not counted | Cancelled. The enum also has `CANCELED`, which is treated the same way |
+| `paid`, `onchain_pending`, `onchain_submitted`, `confirmed` | Counted | Counted | Paid |
+| `refunded`, `refund_rejected` | Counted | Counted | Paid first. The refund is a later step, so these stay in `pay` |
+
+**Open point (for maintainers):** a booking that is paid and then cancelled is counted in
+`pay` only if its status after cancellation is one of the paid statuses above. If the
+cancellation flow sets the status to `cancelled` or `CANCELED` instead, the booking leaves
+`pay` for the window that contains its creation date. This document describes the current
+code. It does not change the rule. Settle the intended behaviour before any dashboard relies
+on `pay` for net revenue.
+
 ## Error cases
 
 | Case | Response |
