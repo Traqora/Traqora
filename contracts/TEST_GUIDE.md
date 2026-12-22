@@ -35,6 +35,19 @@ The Traqora smart contract test suite provides comprehensive coverage of all con
   - Refund amount bounds (never exceeds price)
   - Booking ID sequencing and uniqueness
   - Loyalty points scaling with price
+- **`booking_settlement_invariants_test.rs`**: Cross-contract booking settlement invariants
+  (booking + token + dispute). The invariants I1–I8 are listed at the top of the file:
+  - Token conservation, and escrow records always matching the booking contract's balance
+  - Status/escrow coupling (`pending` 0, `confirmed` = price, settled states 0)
+  - Settled bookings (`completed`, `refunded`, `cancelled`) never change again, and rejected
+    calls have no side effects
+  - Cancellation splits, batch settlement totals, and oracle release/refund paths
+  - Filing and answering a dispute moves no booking funds
+  - A proptest that runs random call sequences and checks every invariant after each call
+  - `passenger_refund_persists_refunded_state` is `#[ignore]`d. `refund_passenger` does not save
+    the booking yet. Remove the ignore once that is fixed.
+  - Uses `mock_all_auths_allowing_non_root_auth()`, because `pay_for_booking` transfers tokens
+    before it calls `require_auth`
 
 #### Contract-Specific Tests
 - **`admin_multisig_test.rs`**: Admin multisig contract (149 tests, from PR #81)
