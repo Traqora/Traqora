@@ -504,8 +504,19 @@ impl BookingContract {
         booking_id
     }
 
-    // Accept payment for the booking and hold in escrow
+    // Accept payment for the booking and hold in escrow (idempotent)
     pub fn pay_for_booking(env: Env, booking_id: u64) {
+        let mut booking = match BookingStorage::get(&env, booking_id) {
+            Some(b) => b,
+            None => panic!("Booking not found"),
+        };
+
+        if booking.status == symbol_short!("confirmed")
+            || booking.status == symbol_short!("completed")
+            || booking.status == symbol_short!("refunded")
+        {
+            return;
+        }
         let payment_key = (symbol_short!("payment"), booking_id);
         if env.storage().persistent().has(&payment_key) {
             panic!("Payment reference already used");
@@ -563,7 +574,7 @@ impl BookingContract {
                 &booking.flight_number,
                 &booking.from_airport,
                 &booking.to_airport,
-                &String::from_str(&env, "TBD"), // Seat is assigned later or TBD initially
+                &String::from_str(&env, "TBD"),
                 &booking.price,
             );
         }

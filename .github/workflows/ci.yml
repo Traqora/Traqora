@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "20.19.0"
+  NODE_VERSION: "22"
   RUST_TOOLCHAIN: "1.94.1"
   SOROBAN_CLI_VERSION: "26.1.0"
   # Shared Cargo cache paths — referenced in every Rust job.
@@ -281,7 +281,49 @@ jobs:
 
       - name: Coverage
         working-directory: contracts
-        run: cargo llvm-cov --summary-only --fail-under-lines 90
+        # Fails when line coverage drops below 90% (no silent regression).
+        run: |
+          set +e
+          cargo llvm-cov --summary-only --fail-under-lines 90 > /tmp/contracts-coverage.log 2>&1
+          status=$?
+          set -e
+          tail -25 /tmp/contracts-coverage.log > /tmp/contracts-coverage-summary.txt
+          {
+            echo "### Contracts Coverage Gate"
+            echo ""
+            echo '```'
+            cat /tmp/contracts-coverage-summary.txt
+            echo '```'
+            echo ""
+            echo "Threshold: line coverage >= 90% (\`cargo llvm-cov --fail-under-lines 90\`)."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+  # ── Docs: EVENTS.md drift ─────────────────────────────────────────────────
+  check-events-docs:
+    name: Docs - Events drift
+    needs: [detect]
+    if: needs.detect.outputs.contracts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('contracts/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Check EVENTS.md is in sync with emitted events
+        run: bash ./scripts/check-events-docs.sh
 
   # ── Integration: Backend ──────────────────────────────────────────────────
   integration-backend:
