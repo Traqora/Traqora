@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { ResultsList } from '@/components/flight-search/results-list'
+import { SearchForm } from '@/components/flight-search/search-form'
 import { getSearchUiState, SearchStateInput } from '@/components/flight-search/search-state'
+import { apiClient } from '@/lib/api'
 import type { Flight } from '@/components/flight-search/flight-card'
 
 const flights: Flight[] = [
@@ -37,6 +39,7 @@ describe('getSearchUiState (issue #672 contract)', () => {
     [{ hasSearched: true, isLoading: false, error: null, resultCount: 2 }, 'success', 'happy path with results'],
     [{ hasSearched: true, isLoading: false, error: null, resultCount: 0 }, 'empty', 'search completed without matches'],
     [{ hasSearched: true, isLoading: false, error: 'API down', resultCount: 0 }, 'error', 'request failed'],
+    [{ hasSearched: true, isLoading: false, error: null, resultCount: 2, providerResultsComplete: false }, 'partial', 'some providers failed'],
   ]
 
   it.each(cases)('maps %s to %s (%s)', (input, expected) => {
@@ -49,6 +52,16 @@ describe('getSearchUiState (issue #672 contract)', () => {
 
   it('treats resultCount > 0 as success regardless of the loading flag', () => {
     expect(getSearchUiState({ hasSearched: true, isLoading: true, error: null, resultCount: 3 })).toBe('success')
+  })
+
+  it('shows an incomplete state instead of claiming no flights when providers failed', () => {
+    expect(getSearchUiState({
+      hasSearched: true,
+      isLoading: false,
+      error: null,
+      resultCount: 0,
+      providerResultsComplete: false,
+    })).toBe('partial')
   })
 })
 
@@ -65,6 +78,37 @@ describe('ResultsList flight search UI states (issue #672)', () => {
 
     expect(screen.getByText('No flights found')).toBeInTheDocument()
     expect(screen.queryByText('Start a flight search')).not.toBeInTheDocument()
+  })
+
+  it('announces incomplete results and offers a retry while retaining available flights', () => {
+    const onRetry = jest.fn()
+    render(
+      <ResultsList
+        {...baseProps}
+        providerResults={{ complete: false, succeeded: 1, failed: 1 }}
+        onRetry={onRetry}
+      />,
+    )
+
+    expect(screen.getByText(/may not include every available offer/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Search' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('$450')).toBeInTheDocument()
+  })
+
+  it('does not present an incomplete empty response as a complete no-results state', () => {
+    render(
+      <ResultsList
+        {...baseProps}
+        flights={[]}
+        totalResults={0}
+        providerResults={{ complete: false, succeeded: 0, failed: 1 }}
+      />,
+    )
+
+    expect(screen.getByText('Search results may be incomplete')).toBeInTheDocument()
+    expect(screen.queryByText('No flights found')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'New Search' })).toHaveAttribute('href', '/#search-form')
   })
 
   it('defaults to the empty state when hasSearched is not provided, preserving prior behavior', () => {
@@ -102,5 +146,26 @@ describe('ResultsList flight search UI states (issue #672)', () => {
 
     expect(container.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0)
     expect(screen.queryByText('Start a flight search')).not.toBeInTheDocument()
+  })
+})
+
+describe('SearchForm keyboard accessibility', () => {
+  it('selects an airport suggestion with arrow keys and Enter', async () => {
+    const airportLookup = jest.spyOn(apiClient, 'searchAirports').mockResolvedValue({
+      success: true,
+      data: [{ code: 'JFK', city: 'New York', name: 'John F Kennedy International' }],
+    } as any)
+    render(<SearchForm onSearch={jest.fn()} />)
+
+    const origin = screen.getByRole('combobox', { name: 'Origin Airport Code' })
+    fireEvent.change(origin, { target: { value: 'J' } })
+    expect(await screen.findByRole('option', { name: /JFK - New York/ })).toBeInTheDocument()
+
+    fireEvent.keyDown(origin, { key: 'ArrowDown' })
+    fireEvent.keyDown(origin, { key: 'Enter' })
+
+    expect(origin).toHaveValue('JFK')
+    expect(screen.queryByRole('listbox', { name: 'Origin airport suggestions' })).not.toBeInTheDocument()
+    airportLookup.mockRestore()
   })
 })

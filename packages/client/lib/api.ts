@@ -204,11 +204,13 @@ export interface FlightSearchResponse {
     has_more: boolean
     page_size: number
   }
-  provider_results?: {
-    complete: boolean
-    succeeded: number
-    failed: number
-  }
+  provider_results?: ProviderResultsSummary
+}
+
+export interface ProviderResultsSummary {
+  complete: boolean
+  succeeded: number
+  failed: number
 }
 
 export interface SearchMemoryQuery {
@@ -891,7 +893,11 @@ export const apiClient = {
   searchFlights: async (params: FlightSearchParams) => {
     try {
       const response = await searchFlights(params)
-      return { success: true, data: response.data }
+      return {
+        success: true,
+        data: response.data,
+        provider_results: response.provider_results,
+      }
     } catch (error: any) {
       return { success: false, error: { message: error.message } }
     }

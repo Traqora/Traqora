@@ -1,6 +1,12 @@
 import { FlightRepository } from '../repositories/flightRepository';
 import { Flight, FlightPagination, FlightSearchCriteria } from '../types/flight';
 
+export interface ProviderResultsSummary {
+  complete: boolean;
+  succeeded: number;
+  failed: number;
+}
+
 /** Lifecycle stage reported while a search is in flight. */
 export type FlightSearchStage =
   | 'provider_search'
@@ -21,6 +27,8 @@ export interface FlightSearchOptions {
   signal?: AbortSignal;
   /** Optional progress sink for async search jobs and SSE streams. */
   onProgress?: (update: FlightSearchProgress) => void;
+  /** Per-request counts for a response that was assembled after provider failover. */
+  onProviderResults?: (summary: ProviderResultsSummary) => void;
 }
 
 export interface OffchainFlightDataProvider {
