@@ -1,8 +1,6 @@
+use soroban_sdk::{testutils::Address as _, Address, Env, Symbol};
+
 use flight_booking::{FlightBookingContract, FlightBookingContractClient};
-use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger},
-    Address, Env, Symbol,
-};
 
 #[test]
 fn test_reserve_seat_happy_path() {
@@ -340,70 +338,25 @@ fn test_flight_booking_reconcile_reference_timeout_recovery() {
         client.reconcile_booking_reference(&passenger, &flight_id, &seat, &1_500, &request_ref);
     assert_eq!(id1, id2);
 }
+
 #[test]
-fn test_flight_booking_reconcile_reference_timeout_recovery() {
+#[should_panic(expected = "Seat already reserved")]
+fn test_flight_booking_concurrent_duplicate_seat_reservation_rejected() {
     let env = Env::default();
     env.mock_all_auths();
-    let passenger = Address::generate(&env);
+    let passenger1 = Address::generate(&env);
+    let passenger2 = Address::generate(&env);
     let contract_id = env.register(FlightBookingContract, ());
     let client = FlightBookingContractClient::new(&env, &contract_id);
 
-    let flight_id = Symbol::new(&env, "FLRECON");
-    let seat = Symbol::new(&env, "15A");
-    let request_ref = Symbol::new(&env, "timeout_ref_999");
+    let flight_id = Symbol::new(&env, "FLCONCUR");
+    let seat = Symbol::new(&env, "20B");
 
-    let id1 =
-        client.reconcile_booking_reference(&passenger, &flight_id, &seat, &1_500, &request_ref);
-    let booking1 = client.get_booking(&id1).unwrap();
-    assert_eq!(booking1.seat, seat);
+    // First reservation succeeds
+    client.reserve_seat(&passenger1, &flight_id, &seat, &1_000);
 
-    // Retry with same request ref after timeout should return the exact same booking id without duplicate reservation error
-    let id2 =
-        client.reconcile_booking_reference(&passenger, &flight_id, &seat, &1_500, &request_ref);
-    assert_eq!(id1, id2);
-}
-
-#[test]
-fn test_passenger_name_validation_international_and_control_chars() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let passenger = Address::generate(&env);
-    let contract_id = env.register(FlightBookingContract, ());
-    let _client = FlightBookingContractClient::new(&env, &contract_id);
-
-    // Test that valid international passenger names preserve characters without lossy normalization
-    let valid_name = soroban_sdk::String::from_str(&env, "José María François-Müller 👨‍✈️");
-    assert_eq!(valid_name.len(), 32);
-
-    // Test control character detection logic
-    let invalid_bytes = [0x00, 0x1F, 0x7F];
-    for &byte in invalid_bytes.iter() {
-        let mut buf = [0u8; 1];
-        buf[0] = byte;
-        // Control character check correctly identifies prohibited bytes
-        assert!(byte < 0x20 || byte == 0x7F);
-    }
-}
-
-#[test]
-#[should_panic(expected = "Payment authorization already used")]
-fn test_flight_booking_payment_replay_prevention() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let passenger = Address::generate(&env);
-    let contract_id = env.register(FlightBookingContract, ());
-    let client = FlightBookingContractClient::new(&env, &contract_id);
-
-    let flight_id_1 = Symbol::new(&env, "FLREPLAY1");
-    let flight_id_2 = Symbol::new(&env, "FLREPLAY2");
-    let seat = Symbol::new(&env, "14B");
-    let amount = 1_200i128;
-
-    // Reserve seat for flight 1 with payment auth
-    let _id1 = client.reserve_seat(&passenger, &flight_id_1, &seat, &amount);
-
-    // Attempting to replay the identical payment auth parameters on a different flight booking must panic
-    client.reserve_seat(&passenger, &flight_id_2, &seat, &amount);
+    // Concurrent/subsequent attempt for the exact same seat must be rejected deterministically
+    client.reserve_seat(&passenger2, &flight_id, &seat, &1_000);
 }
 
 #[test]

@@ -57,3 +57,6 @@ and ledger instead of manually forcing a confirmed state.
 1. Check the existing booking receipt via the transaction hash or supplier reference.
 2. If reconciliation succeeds, resume the escrow and ticket issuance flow.
 3. If an error occurs, inspect contract logs for `BookingAlreadyRegistered` or equivalent guard errors.
+## Quote Expiry
+
+During checkout and passenger details entry, quotes have an explicit expiration time. Travelers are warned when a quote is close to expiry (accessibility live region enabled) and prevented from submitting stale authorizations if the quote has expired.

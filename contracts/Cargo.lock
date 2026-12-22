@@ -938,10 +938,8 @@ dependencies = [
  "airline",
  "booking",
  "booking-receipt",
- "contract-events",
  "dispute",
  "dispute-resolution",
- "errors",
  "flight-booking",
  "flight-registry",
  "governance",
@@ -952,6 +950,7 @@ dependencies = [
  "refund",
  "refund-automation",
  "soroban-sdk",
+ "storage-version",
  "token",
  "upgrade",
 ]

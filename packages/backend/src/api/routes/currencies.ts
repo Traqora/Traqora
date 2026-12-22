@@ -45,7 +45,19 @@ export const createCurrencyRoutes = () => {
       throw new BadRequestError(`Unsupported base currency: ${base}`);
     }
     const rates = await currencyService.getRates(base);
-    res.json({ success: true, data: { base, rates, timestamp: new Date() } });
+    const meta = currencyService.getRateMetadata(base);
+    res.json({
+      success: true,
+      data: {
+        base,
+        rates,
+        timestamp: new Date(),
+        source: meta.source,
+        rateTimestamp: meta.rateTimestamp,
+        maxAcceptableAgeMs: meta.maxAcceptableAgeMs,
+        isStale: meta.isStale,
+      },
+    });
   }));
 
   router.get("/oracle-rates", asyncHandler(async (_req, res) => {

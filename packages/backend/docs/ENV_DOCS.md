@@ -1,7 +1,7 @@
 # Environment Variable Docs
 
 [`docs/ENV_REFERENCE.md`](../../../docs/ENV_REFERENCE.md) is the single table of every
-environment variable. It is **generated** from the annotated `env.example` files. Do not edit
+environment variable. It is **generated** from the annotated environment example files. Do not edit
 it by hand.
 
 - Parser and renderer (pure functions, no file access): `src/config/envReference.ts`
@@ -13,6 +13,10 @@ it by hand.
 | `npm run verify:env-docs` | Fails if `env.example` has format errors or the reference page is out of date |
 | `npm run verify:env-docs -- --strict` | Also fails when `src/config/index.ts` reads a variable that `packages/backend/env.example` does not document |
 
+The root `env.example` is for local development. The root `env.production.example` is a
+production configuration shape only: it uses reserved example endpoints and placeholders
+that are deliberately rejected by startup validation. Never put live secrets in either file.
+
 `npm run test` also runs `tests/config/envReference.test.ts`, which fails when the reference
 page is out of date.
 
@@ -20,8 +24,9 @@ page is out of date.
 
 These files are read, in this order:
 
-1. `env.example` (repo root: shared and client config)
-2. `packages/backend/env.example`
+1. `env.example` (repo root: safe local shared/client config)
+2. `env.production.example` (repo root: production shape with deliberately invalid placeholders)
+3. `packages/backend/env.example` (backend local config)
 
 Each variable needs a comment block directly above it. A blank line ends the block.
 

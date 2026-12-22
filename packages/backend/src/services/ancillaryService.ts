@@ -6,7 +6,7 @@ import {
   AncillaryPurchaseStatus,
   AncillaryServiceType,
 } from '../db/entities/AncillaryPurchase';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../utils/errors';
+import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors';
 
 export type CabinClass = 'economy' | 'premium' | 'business' | 'first';
 
@@ -196,11 +196,17 @@ export class AncillaryService {
   private async getBooking(bookingId: string, walletAddress?: string): Promise<Booking> {
     const booking = await this.repositories().bookings.findOne({
       where: { id: bookingId },
-      relations: ['flight'],
+      relations: ['flight', 'passenger'],
     });
     if (!booking) throw new NotFoundError('Booking not found');
-    if (walletAddress && booking.walletAddress && booking.walletAddress !== walletAddress) {
-      throw new ForbiddenError('This booking belongs to a different wallet');
+    // Ownership check (#1143): when a requester wallet is supplied, the booking
+    // must belong to it. Mismatches are reported as "not found" so booking ids
+    // cannot be probed across accounts.
+    if (walletAddress !== undefined) {
+      const owner = booking.passenger?.sorobanAddress;
+      if (!walletAddress || !owner || owner !== walletAddress) {
+        throw new NotFoundError('Booking not found');
+      }
     }
     return booking;
   }

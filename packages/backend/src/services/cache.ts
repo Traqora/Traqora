@@ -265,9 +265,35 @@ export const getOrSetFlightSearchCache = async <T>(
 
   const value = await load();
 
-  if (ttlSeconds > 0) {
+  const resultRows =
+    value && typeof value === 'object' && Array.isArray((value as { data?: unknown }).data)
+      ? (value as { data: unknown[] }).data
+      : [];
+  let effectiveTtlSeconds = ttlSeconds;
+  const offerExpiries: number[] = [];
+  for (const row of resultRows) {
+    if (!row || typeof row !== 'object') continue;
+    const offer = row as { offerRef?: unknown; offerExpiresAt?: unknown };
+    if (typeof offer.offerRef !== 'string') continue;
+    if (typeof offer.offerExpiresAt !== 'string') {
+      effectiveTtlSeconds = 0;
+      break;
+    }
+    const expiry = Date.parse(offer.offerExpiresAt);
+    if (!Number.isFinite(expiry)) {
+      effectiveTtlSeconds = 0;
+      break;
+    }
+    offerExpiries.push(expiry);
+  }
+  if (offerExpiries.length > 0) {
+    const secondsUntilExpiry = Math.floor((Math.min(...offerExpiries) - Date.now()) / 1000);
+    effectiveTtlSeconds = Math.min(effectiveTtlSeconds, secondsUntilExpiry);
+  }
+
+  if (effectiveTtlSeconds > 0) {
     try {
-      await cache.set(key, value, ttlSeconds);
+      await cache.set(key, value, effectiveTtlSeconds);
     } catch (error) {
       logger.warn('flightSearchCache: cache write failed', {
         key,

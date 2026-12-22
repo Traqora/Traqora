@@ -1,7 +1,9 @@
 # Fare Breakdown Component
 
 The booking summary on `/book/[id]` shows a **Price Breakdown** and a **Total Amount**. Both
-come from one pure function, so the amounts on screen always add up.
+come from one pure function, so the amounts on screen always add up. For cross-service
+price-component ownership and discrepancy investigation, see
+[PRICING_CALCULATION_OWNERSHIP.md](../../../docs/architecture/PRICING_CALCULATION_OWNERSHIP.md).
 
 - Calculation: `lib/pricing/fare-breakdown.ts` → `computeFareBreakdown(input)`
 - Component: `components/booking/fare-breakdown.tsx` → `<FareBreakdown breakdown={result} />`

@@ -4,41 +4,36 @@ use soroban_sdk::{testutils::Ledger, Symbol};
 #[test]
 fn test_payment_transaction_finality_validation() {
     let env = new_env();
-    env.mock_all_auths();
     let actors = generate_actors(&env);
     let contracts = register_contracts(&env);
     initialize_token(&env, &contracts.token, &actors.admin);
 
-    let client = booking::Client::new(&env, &contracts.booking);
-    let booking_id = client.create_booking(
-        &actors.traveler,
+    let booking_id = contracts.booking.create_booking(
+        &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL123"),
         &Symbol::new(&env, "JFK"),
         &Symbol::new(&env, "LAX"),
         &1704067200,
         &1000000000,
-        &contracts.token,
+        &contracts.token.address,
     );
 
-    let token_client = token::Client::new(&env, &contracts.token);
-    token_client.mint(&actors.admin, &actors.traveler, &1000000000);
-
-    // Attempt payment before transferring tokens to escrow (verifying finality failure path)
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.pay_for_booking(&booking_id);
-    }));
+    // Attempt payment without minting/transferring tokens — should fail finality verification
+    let result = contracts.booking.try_pay_for_booking(&booking_id);
     assert!(
         result.is_err(),
         "Payment without transferred funds should fail finality verification"
     );
 
-    // Now transfer funds properly for normal path
-    token_client.transfer(&actors.traveler, &contracts.booking, &1000000000);
-    client.pay_for_booking(&booking_id);
+    // Mint and transfer tokens for the normal path
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &1000000000);
+    contracts.booking.pay_for_booking(&booking_id);
 
-    let b = client.get_booking(&booking_id);
-    assert_eq!(b.status, BookingStatus::Confirmed);
+    let b = contracts.booking.get_booking(&booking_id).unwrap();
+    assert_eq!(b.status, Symbol::new(&env, "confirmed"));
 }
 
 #[test]
@@ -188,6 +183,7 @@ fn test_payment_replay_prevention_across_bookings() {
 
 #[test]
 fn test_idempotent_supplier_booking_submission() {
+fn test_idempotent_booking_creation() {
     let env = new_env();
     let actors = generate_actors(&env);
     let contracts = register_contracts(&env);
@@ -200,6 +196,13 @@ fn test_idempotent_supplier_booking_submission() {
         &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL999"),
+    let price = 100_0000000i128;
+    let idempotency_key = Some(Symbol::new(&env, "idem_key_123"));
+
+    let booking_id_1 = contracts.booking.create_booking_idempotent(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
         &Symbol::new(&env, "JFK"),
         &Symbol::new(&env, "LAX"),
         &1704067200,
@@ -213,6 +216,13 @@ fn test_idempotent_supplier_booking_submission() {
         &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL999"),
+        &idempotency_key,
+    );
+
+    let booking_id_2 = contracts.booking.create_booking_idempotent(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
         &Symbol::new(&env, "JFK"),
         &Symbol::new(&env, "LAX"),
         &1704067200,
@@ -229,6 +239,39 @@ fn test_idempotent_supplier_booking_submission() {
 #[test]
 #[should_panic(expected = "Supplier reference reuse with mismatched booking parameters")]
 fn test_idempotent_supplier_booking_mismatched_data() {
+        &idempotency_key,
+    );
+
+    assert_eq!(booking_id_1, booking_id_2);
+
+    let booking_without_key_1 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    let booking_without_key_2 = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL123"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    assert_ne!(booking_without_key_1, booking_without_key_2);
+}
+
+#[test]
+#[should_panic(expected = "Invalid booking status transition: expected pending")]
+fn test_invalid_state_transition_pay_cancelled_booking() {
     let env = new_env();
     let actors = generate_actors(&env);
     let contracts = register_contracts(&env);
@@ -253,6 +296,62 @@ fn test_idempotent_supplier_booking_mismatched_data() {
     // Retry with the same supplier reference but mismatched price/parameters should fail or validate.
     // Here we test a strict validation or simulation path if mismatched data is provided.
     let _booking_id_2 = contracts.booking.create_booking_with_ref(
+    let price = 100_0000000i128;
+    let booking_id = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL555"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    // Cancel the pending booking, then attempt to pay for it: a cancelled
+    // booking must not move back into the paid/confirmed state.
+    contracts
+        .booking
+        .cancel_booking(&actors.passenger, &booking_id);
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &price);
+    contracts.booking.pay_for_booking(&booking_id);
+}
+
+#[test]
+#[should_panic(expected = "Invalid booking status transition: expected confirmed")]
+fn test_invalid_state_transition_release_pending_booking() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let price = 100_0000000i128;
+    let booking_id = contracts.booking.create_booking(
+        &actors.passenger,
+        &actors.airline,
+        &Symbol::new(&env, "FL556"),
+        &Symbol::new(&env, "JFK"),
+        &Symbol::new(&env, "LAX"),
+        &1704067200,
+        &price,
+        &contracts.token.address,
+    );
+
+    // Releasing payment before paying (still pending) must be rejected
+    contracts.booking.release_payment_to_airline(&booking_id);
+}
+
+#[test]
+fn test_concurrent_transition_attempts_serialized() {
+    let env = new_env();
+    let actors = generate_actors(&env);
+    let contracts = register_contracts(&env);
+    initialize_token(&env, &contracts.token, &actors.admin);
+
+    let price = 100_0000000i128;
+    let booking_id = contracts.booking.create_booking(
         &actors.passenger,
         &actors.airline,
         &Symbol::new(&env, "FL999"),
@@ -263,6 +362,22 @@ fn test_idempotent_supplier_booking_mismatched_data() {
         &contracts.token.address,
         &supplier_ref,
     );
+        &price,
+        &contracts.token.address,
+    );
+
+    contracts
+        .token
+        .mint(&actors.admin, &actors.passenger, &price);
+    contracts.booking.pay_for_booking(&booking_id);
+
+    // Simulate concurrent release attempts: first succeeds, second panics due to invalid status
+    contracts.booking.release_payment_to_airline(&booking_id);
+
+    let res = contracts
+        .booking
+        .try_release_payment_to_airline(&booking_id);
+    assert!(res.is_err());
 }
 
 #[test]
