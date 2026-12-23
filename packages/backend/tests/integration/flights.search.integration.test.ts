@@ -87,12 +87,12 @@ const baseQuery = {
   class: 'economy',
 };
 
-const buildTestContext = (searchPoints = 100) => {
+const buildTestContext = async (searchPoints = 100) => {
   const repository = new InMemoryFlightRepository(seedFlights);
   const cache = new InMemorySearchCache();
   const service = new FlightSearchService(repository, cache, 300);
 
-  const app = createApp({
+  const app = await createApp({
     flightSearchService: service,
     globalRateLimit: false,
     searchRateLimit: {
@@ -107,7 +107,7 @@ const buildTestContext = (searchPoints = 100) => {
 describe('GET /api/v1/flights/search', () => {
 
   it('supports /api/flights/search with enriched pricing and on-chain fields', async () => {
-    const { app } = buildTestContext();
+    const { app } = await buildTestContext();
 
     const response = await request(app).get('/api/flights/search').query(baseQuery);
 
@@ -118,7 +118,7 @@ describe('GET /api/v1/flights/search', () => {
     expect(response.body.data[0].on_chain.contract_flight_id).toBe(response.body.data[0].id);
   });
   it('returns filtered and sorted results', async () => {
-    const { app } = buildTestContext();
+    const { app } = await buildTestContext();
 
     const response = await request(app).get('/api/v1/flights/search').query({
       ...baseQuery,
@@ -203,7 +203,7 @@ describe('GET /api/v1/flights/search', () => {
   });
 
   it('supports cursor-based pagination', async () => {
-    const { app } = buildTestContext();
+    const { app } = await buildTestContext();
 
     const firstPage = await request(app).get('/api/v1/flights/search').query({
       ...baseQuery,
@@ -230,7 +230,7 @@ describe('GET /api/v1/flights/search', () => {
   });
 
   it('uses cache for identical queries', async () => {
-    const { app, repository } = buildTestContext();
+    const { app, repository } = await buildTestContext();
 
     await request(app).get('/api/v1/flights/search').query(baseQuery);
     await request(app).get('/api/v1/flights/search').query(baseQuery);
@@ -239,7 +239,7 @@ describe('GET /api/v1/flights/search', () => {
   });
 
   it('enforces 100 req/min per IP rate limit policy', async () => {
-    const { app } = buildTestContext(2);
+    const { app } = await buildTestContext(2);
 
     const first = await request(app).get('/api/v1/flights/search').query(baseQuery);
     const second = await request(app).get('/api/v1/flights/search').query(baseQuery);
@@ -252,7 +252,7 @@ describe('GET /api/v1/flights/search', () => {
   });
 
   it('returns 400 for invalid query params', async () => {
-    const { app } = buildTestContext();
+    const { app } = await buildTestContext();
 
     const response = await request(app).get('/api/v1/flights/search').query({
       from: 'JFK',

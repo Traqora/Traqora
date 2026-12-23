@@ -1,8 +1,6 @@
+use soroban_sdk::{testutils::Address as _, Address, Env, Symbol};
+
 use flight_booking::{FlightBookingContract, FlightBookingContractClient};
-use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger},
-    Address, Env, Symbol,
-};
 
 #[test]
 fn test_reserve_seat_happy_path() {
@@ -316,4 +314,106 @@ fn test_deterministic_same_inputs_same_sequence() {
         assert_eq!(booking.created_at, 1_000);
         assert_eq!(booking.state, flight_booking::BookingState::Confirmed);
     }
+}
+
+#[test]
+fn test_flight_booking_reconcile_reference_timeout_recovery() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let passenger = Address::generate(&env);
+    let contract_id = env.register(FlightBookingContract, ());
+    let client = FlightBookingContractClient::new(&env, &contract_id);
+
+    let flight_id = Symbol::new(&env, "FLRECON");
+    let seat = Symbol::new(&env, "15A");
+    let request_ref = Symbol::new(&env, "timeout_ref_999");
+
+    let id1 =
+        client.reconcile_booking_reference(&passenger, &flight_id, &seat, &1_500, &request_ref);
+    let booking1 = client.get_booking(&id1).unwrap();
+    assert_eq!(booking1.seat, seat);
+
+    // Retry with same request ref after timeout should return the exact same booking id without duplicate reservation error
+    let id2 =
+        client.reconcile_booking_reference(&passenger, &flight_id, &seat, &1_500, &request_ref);
+    assert_eq!(id1, id2);
+}
+
+#[test]
+#[should_panic(expected = "Seat already reserved")]
+fn test_flight_booking_concurrent_duplicate_seat_reservation_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let passenger1 = Address::generate(&env);
+    let passenger2 = Address::generate(&env);
+    let contract_id = env.register(FlightBookingContract, ());
+    let client = FlightBookingContractClient::new(&env, &contract_id);
+
+    let flight_id = Symbol::new(&env, "FLCONCUR");
+    let seat = Symbol::new(&env, "20B");
+
+    // First reservation succeeds
+    client.reserve_seat(&passenger1, &flight_id, &seat, &1_000);
+
+    // Concurrent/subsequent attempt for the exact same seat must be rejected deterministically
+    client.reserve_seat(&passenger2, &flight_id, &seat, &1_000);
+}
+
+#[test]
+fn test_atomic_persistence_no_orphaned_traveler_data_on_failure() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let passenger = Address::generate(&env);
+    let contract_id = env.register(FlightBookingContract, ());
+    let client = FlightBookingContractClient::new(&env, &contract_id);
+
+    let flight_id = Symbol::new(&env, "FLATOMIC");
+    let seat = Symbol::new(&env, "20A");
+
+    // Attempt reserve with invalid amount (0) to trigger atomic failure
+    let res = client.try_reserve_seat(&passenger, &flight_id, &seat, &0);
+    assert!(res.is_err());
+
+    // Verify no booking was persisted and no seat index was orphaned
+    assert!(client.get_booking(&1).is_none());
+
+    // Verify the seat can now be successfully reserved with valid parameters (no lock/orphan block)
+    let valid_id = client.reserve_seat(&passenger, &flight_id, &seat, &1_000);
+    let booking = client.get_booking(&valid_id).unwrap();
+    assert_eq!(booking.seat, seat);
+    assert_eq!(booking.escrowed_amount, 1_000);
+}
+
+#[test]
+fn test_reserve_seat_with_supplier_ref_is_idempotent() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let passenger = Address::generate(&env);
+    let contract_id = env.register(FlightBookingContract, ());
+    let client = FlightBookingContractClient::new(&env, &contract_id);
+
+    let flight_id = Symbol::new(&env, "FLSUP1");
+    let supplier_ref = Symbol::new(&env, "sup_ref_1");
+
+    let first = client.reserve_seat_with_ref(
+        &passenger,
+        &flight_id,
+        &Symbol::new(&env, "3A"),
+        &1_000i128,
+        &supplier_ref,
+    );
+    // Retrying the same supplier submission returns the original booking
+    // instead of reserving a second seat or reusing the payment authorization.
+    let retry = client.reserve_seat_with_ref(
+        &passenger,
+        &flight_id,
+        &Symbol::new(&env, "3A"),
+        &1_000i128,
+        &supplier_ref,
+    );
+    assert_eq!(first, retry);
+
+    // Bookings without a supplier reference are unaffected by the guard.
+    let other = client.reserve_seat(&passenger, &flight_id, &Symbol::new(&env, "3B"), &1_000i128);
+    assert_ne!(first, other);
 }

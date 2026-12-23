@@ -1,19 +1,20 @@
-import { configSchema, Config } from './schema';
+import { Config } from './schema';
+import { validateConfig } from './configValidation';
 import { DEFAULT_TRACING_SAMPLER } from './tracing-samplers';
 import { SecretManager } from '../services/secret-manager.service';
 import { logger } from '../utils/logger';
-import {
-  StellarConfigurationError,
-  validateStellarConfiguration,
-} from './stellarNetwork';
 
 let activeConfig: Config | null = null;
 
-const parseBool = (value: string | undefined, fallback = false): boolean => {
+const parseBool = (value: string | undefined, fallback: boolean, name: string): boolean => {
   if (value === undefined) {
     return fallback;
   }
-  return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+
+  const normalized = value.toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+  throw new Error(`${name}: must be a boolean (true or false).`);
 };
 
 const parseNumber = (value: string | undefined, fallback: number): number => {
@@ -21,31 +22,11 @@ const parseNumber = (value: string | undefined, fallback: number): number => {
     return fallback;
   }
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
 };
 
 const parseInteger = (value: string | undefined, fallback: number): number => {
-  return Math.trunc(parseNumber(value, fallback));
-};
-
-/**
- * Fail fast when the Stellar network, its passphrase, the RPC endpoints, and
- * the contract network binding disagree (#925 / #926).
- */
-const enforceStellarConfiguration = (parsed: Config, environment: string): void => {
-  const issues = validateStellarConfiguration({
-    stellarNetwork: parsed.stellarNetwork,
-    stellarNetworkPassphrase: parsed.stellarNetworkPassphrase,
-    horizonUrl: parsed.horizonUrl,
-    sorobanRpcUrl: parsed.sorobanRpcUrl,
-    contractsNetwork: parsed.contractsNetwork,
-    contractIds: parsed.contracts,
-    requireContractsNetwork: environment === 'production' || environment === 'staging',
-  });
-
-  if (issues.length > 0) {
-    throw new StellarConfigurationError(issues);
-  }
+  return parseNumber(value, fallback);
 };
 
 const readConfigFromEnv = (): Config => {
@@ -59,15 +40,12 @@ const readConfigFromEnv = (): Config => {
     port: parseInteger(process.env.PORT, 3001),
     environment: nodeEnv,
     corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:3000',
-    trustProxy: parseBool(process.env.TRUST_PROXY, false),
+    trustProxy: parseBool(process.env.TRUST_PROXY, false, 'TRUST_PROXY'),
 
     stellarNetwork: process.env.STELLAR_NETWORK || 'testnet',
-    stellarNetworkPassphrase: process.env.STELLAR_NETWORK_PASSPHRASE || undefined,
     stellarSecretKey: process.env.STELLAR_SECRET_KEY,
     horizonUrl: process.env.HORIZON_URL || 'https://horizon-testnet.stellar.org',
     sorobanRpcUrl: process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org',
-    contractsNetwork: process.env.CONTRACTS_NETWORK || undefined,
-    bookingMemoSecret: process.env.BOOKING_MEMO_SECRET || undefined,
 
     contracts: {
       booking: process.env.BOOKING_CONTRACT_ID || 'DEFAULT_ID',
@@ -93,10 +71,11 @@ const readConfigFromEnv = (): Config => {
     encryptionKey: process.env.ENCRYPTION_KEY || 'dev-encryption-key-at-least-32-chars-long',
 
     logLevel: process.env.LOG_LEVEL || 'info',
-    auditLogEnabled: parseBool(process.env.AUDIT_LOG_ENABLED, false),
+    auditLogEnabled: parseBool(process.env.AUDIT_LOG_ENABLED, false, 'AUDIT_LOG_ENABLED'),
     nonceExpirySeconds: parseInteger(process.env.NONCE_EXPIRY_SECONDS, 300),
 
-    enableTracing: parseBool(process.env.ENABLE_TRACING, false) || process.env.OTEL_SDK_DISABLED === 'false',
+    enableTracing: parseBool(process.env.ENABLE_TRACING, false, 'ENABLE_TRACING')
+      || !parseBool(process.env.OTEL_SDK_DISABLED, true, 'OTEL_SDK_DISABLED'),
     otelServiceName: process.env.OTEL_SERVICE_NAME || 'traqora-backend',
     otelServiceVersion: process.env.OTEL_SERVICE_VERSION || process.env.npm_package_version || '0.1.0',
     otlpTraceUrl: process.env.OTLP_TRACE_URL || otlpEndpoint || 'http://localhost:4318/v1/traces',
@@ -118,7 +97,7 @@ const readConfigFromEnv = (): Config => {
     rateLimitBlockDurationSec: parseInteger(process.env.RATE_LIMIT_BLOCK_DURATION_SEC, 900),
     rateLimitBlockAfterViolations: parseInteger(process.env.RATE_LIMIT_BLOCK_AFTER_VIOLATIONS, 5),
     captchaAfterViolations: parseInteger(process.env.CAPTCHA_AFTER_VIOLATIONS, 3),
-    useCloudflareHeaders: parseBool(process.env.USE_CLOUDFLARE_HEADERS, false),
+    useCloudflareHeaders: parseBool(process.env.USE_CLOUDFLARE_HEADERS, false, 'USE_CLOUDFLARE_HEADERS'),
 
     rateLimitFreePerMin: parseInteger(process.env.RATE_LIMIT_FREE_PER_MIN, 100),
     rateLimitFreePerHr: parseInteger(process.env.RATE_LIMIT_FREE_PER_HR, 1000),
@@ -144,7 +123,7 @@ const readConfigFromEnv = (): Config => {
     emailProvider: (process.env.EMAIL_PROVIDER as 'smtp' | 'sendgrid' | 'none') || 'none',
     smtpHost: process.env.SMTP_HOST,
     smtpPort: parseInteger(process.env.SMTP_PORT, 587),
-    smtpSecure: parseBool(process.env.SMTP_SECURE, false),
+    smtpSecure: parseBool(process.env.SMTP_SECURE, false, 'SMTP_SECURE'),
     smtpUser: process.env.SMTP_USER,
     smtpPassword: process.env.SMTP_PASSWORD,
     emailFrom: process.env.EMAIL_FROM,
@@ -153,23 +132,26 @@ const readConfigFromEnv = (): Config => {
     stripeSecretKey: process.env.STRIPE_SECRET_KEY,
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
 
-    clientId: process.env.AMADEUS_CLIENT_ID,
-    clientSecret: process.env.AMADEUS_CLIENT_SECRET,
+    clientId: process.env.AMADEUS_CLIENT_ID?.trim() || undefined,
+    clientSecret: process.env.AMADEUS_CLIENT_SECRET?.trim() || undefined,
     baseUrl: (process.env.AMADEUS_BASE_URL || '') || undefined,
     timeout: parseInteger(process.env.AMADEUS_TIMEOUT_MS, 30000),
+    supplierDeadlineMs: parseInteger(process.env.AMADEUS_DEADLINE_MS, 30000),
+    supplierMaxRetries: parseInteger(process.env.AMADEUS_MAX_RETRIES, 2),
+    supplierMaxConcurrent: parseInteger(process.env.AMADEUS_MAX_CONCURRENT_REQUESTS, 5),
+    supplierMaxQueue: parseInteger(process.env.AMADEUS_MAX_QUEUED_REQUESTS, 50),
+    supplierMaxRequestsPerSecond: parseNumber(process.env.AMADEUS_MAX_REQUESTS_PER_SECOND, 10),
 
     frontendUrl: (process.env.FRONTEND_URL || '') || undefined,
     xlmUsdRate: parseNumber(process.env.XLM_USD_RATE, 0.12),
 
-    cspReportOnly: parseBool(process.env.CSP_REPORT_ONLY, true),
+    cspReportOnly: parseBool(process.env.CSP_REPORT_ONLY, true, 'CSP_REPORT_ONLY'),
 
     qualityScanCron: process.env.QUALITY_SCAN_CRON || '0 2 * * *',
     archivalJobCron: process.env.ARCHIVAL_JOB_CRON || '0 3 * * *',
   };
 
-  const parsed = configSchema.parse(rawConfig);
-  enforceStellarConfiguration(parsed, nodeEnv);
-  return parsed;
+  return validateConfig(rawConfig, nodeEnv);
 };
 
 export const loadConfig = async (): Promise<Config> => {
@@ -194,10 +176,6 @@ export const loadConfig = async (): Promise<Config> => {
     adminApiKey = await secretManager.getSecret('ADMIN_API_KEY', adminApiKeyDefault);
     encryptionKey = await secretManager.getSecret('ENCRYPTION_KEY', encryptionKeyDefault);
   } catch (error) {
-    logger.error('CRITICAL CONFIGURATION ERROR: Required production/staging secrets are missing!', error as Error);
-    if (isProdOrStaging) {
-      process.exit(1);
-    }
     throw error;
   }
 
@@ -232,15 +210,12 @@ export const loadConfig = async (): Promise<Config> => {
     port: parseInteger(await secretManager.getSecret('PORT', '3001'), 3001),
     environment: env,
     corsOrigin: await secretManager.getSecret('CORS_ORIGIN', 'http://localhost:3000'),
-    trustProxy: (await secretManager.getSecret('TRUST_PROXY', 'false')) === 'true',
+    trustProxy: parseBool(await secretManager.getSecret('TRUST_PROXY', 'false'), false, 'TRUST_PROXY'),
 
     stellarNetwork: await secretManager.getSecret('STELLAR_NETWORK', 'testnet'),
-    stellarNetworkPassphrase: (await secretManager.getSecret('STELLAR_NETWORK_PASSPHRASE', '')) || undefined,
     stellarSecretKey: (await secretManager.getSecret('STELLAR_SECRET_KEY', '')) || undefined,
     horizonUrl: await secretManager.getSecret('HORIZON_URL', 'https://horizon-testnet.stellar.org'),
     sorobanRpcUrl: await secretManager.getSecret('SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org'),
-    contractsNetwork: (await secretManager.getSecret('CONTRACTS_NETWORK', '')) || undefined,
-    bookingMemoSecret: (await secretManager.getSecret('BOOKING_MEMO_SECRET', '')) || undefined,
 
     contracts: {
       booking: await secretManager.getSecret('BOOKING_CONTRACT_ID', 'DEFAULT_ID'),
@@ -266,10 +241,11 @@ export const loadConfig = async (): Promise<Config> => {
     encryptionKey,
 
     logLevel: await secretManager.getSecret('LOG_LEVEL', 'info'),
-    auditLogEnabled: (await secretManager.getSecret('AUDIT_LOG_ENABLED', 'false')) === 'true',
+    auditLogEnabled: parseBool(await secretManager.getSecret('AUDIT_LOG_ENABLED', 'false'), false, 'AUDIT_LOG_ENABLED'),
     nonceExpirySeconds: parseInteger(await secretManager.getSecret('NONCE_EXPIRY_SECONDS', '300'), 300),
 
-    enableTracing: (await secretManager.getSecret('ENABLE_TRACING', 'false')) === 'true' || (await secretManager.getSecret('OTEL_SDK_DISABLED', 'true')) === 'false',
+    enableTracing: parseBool(await secretManager.getSecret('ENABLE_TRACING', 'false'), false, 'ENABLE_TRACING')
+      || !parseBool(await secretManager.getSecret('OTEL_SDK_DISABLED', 'true'), true, 'OTEL_SDK_DISABLED'),
     otelServiceName: await secretManager.getSecret('OTEL_SERVICE_NAME', 'traqora-backend'),
     otelServiceVersion: await secretManager.getSecret('OTEL_SERVICE_VERSION', '0.1.0'),
     otlpTraceUrl: await secretManager.getSecret('OTLP_TRACE_URL', 'http://localhost:4318/v1/traces'),
@@ -291,7 +267,7 @@ export const loadConfig = async (): Promise<Config> => {
     rateLimitBlockDurationSec: parseInteger(await secretManager.getSecret('RATE_LIMIT_BLOCK_DURATION_SEC', '900'), 900),
     rateLimitBlockAfterViolations: parseInteger(await secretManager.getSecret('RATE_LIMIT_BLOCK_AFTER_VIOLATIONS', '5'), 5),
     captchaAfterViolations: parseInteger(await secretManager.getSecret('CAPTCHA_AFTER_VIOLATIONS', '3'), 3),
-    useCloudflareHeaders: (await secretManager.getSecret('USE_CLOUDFLARE_HEADERS', 'false')) === 'true',
+    useCloudflareHeaders: parseBool(await secretManager.getSecret('USE_CLOUDFLARE_HEADERS', 'false'), false, 'USE_CLOUDFLARE_HEADERS'),
 
     rateLimitFreePerMin: parseInteger(await secretManager.getSecret('RATE_LIMIT_FREE_PER_MIN', '100'), 100),
     rateLimitFreePerHr: parseInteger(await secretManager.getSecret('RATE_LIMIT_FREE_PER_HR', '1000'), 1000),
@@ -317,7 +293,7 @@ export const loadConfig = async (): Promise<Config> => {
     emailProvider: ((await secretManager.getSecret('EMAIL_PROVIDER', 'none')) as 'smtp' | 'sendgrid' | 'none') || 'none',
     smtpHost: await secretManager.getSecret('SMTP_HOST', ''),
     smtpPort: parseInteger(await secretManager.getSecret('SMTP_PORT', '587'), 587),
-    smtpSecure: parseBool(await secretManager.getSecret('SMTP_SECURE', 'false'), false),
+    smtpSecure: parseBool(await secretManager.getSecret('SMTP_SECURE', 'false'), false, 'SMTP_SECURE'),
     smtpUser: await secretManager.getSecret('SMTP_USER', ''),
     smtpPassword: await secretManager.getSecret('SMTP_PASSWORD', ''),
     emailFrom: await secretManager.getSecret('EMAIL_FROM', ''),
@@ -326,49 +302,27 @@ export const loadConfig = async (): Promise<Config> => {
     stripeSecretKey: await secretManager.getSecret('STRIPE_SECRET_KEY', ''),
     stripeWebhookSecret: await secretManager.getSecret('STRIPE_WEBHOOK_SECRET', ''),
 
-    clientId: await secretManager.getSecret('AMADEUS_CLIENT_ID', ''),
-    clientSecret: await secretManager.getSecret('AMADEUS_CLIENT_SECRET', ''),
+    clientId: (await secretManager.getSecret('AMADEUS_CLIENT_ID', '')).trim() || undefined,
+    clientSecret: (await secretManager.getSecret('AMADEUS_CLIENT_SECRET', '')).trim() || undefined,
     baseUrl: (await secretManager.getSecret('AMADEUS_BASE_URL', '')) || undefined,
     timeout: parseInteger(await secretManager.getSecret('AMADEUS_TIMEOUT_MS', '30000'), 30000),
+    supplierDeadlineMs: parseInteger(await secretManager.getSecret('AMADEUS_DEADLINE_MS', '30000'), 30000),
+    supplierMaxRetries: parseInteger(await secretManager.getSecret('AMADEUS_MAX_RETRIES', '2'), 2),
+    supplierMaxConcurrent: parseInteger(await secretManager.getSecret('AMADEUS_MAX_CONCURRENT_REQUESTS', '5'), 5),
+    supplierMaxQueue: parseInteger(await secretManager.getSecret('AMADEUS_MAX_QUEUED_REQUESTS', '50'), 50),
+    supplierMaxRequestsPerSecond: parseNumber(await secretManager.getSecret('AMADEUS_MAX_REQUESTS_PER_SECOND', '10'), 10),
 
     frontendUrl: (await secretManager.getSecret('FRONTEND_URL', '')) || undefined,
     xlmUsdRate: parseNumber(await secretManager.getSecret('XLM_USD_RATE', '0.12'), 0.12),
 
-    cspReportOnly: (await secretManager.getSecret('CSP_REPORT_ONLY', 'true')) === 'true',
+    cspReportOnly: parseBool(await secretManager.getSecret('CSP_REPORT_ONLY', 'true'), true, 'CSP_REPORT_ONLY'),
 
     qualityScanCron: await secretManager.getSecret('QUALITY_SCAN_CRON', '0 2 * * *'),
     archivalJobCron: await secretManager.getSecret('ARCHIVAL_JOB_CRON', '0 3 * * *'),
   };
 
-  const result = configSchema.safeParse(rawConfig);
-
-  if (!result.success) {
-    const errors = result.error.format();
-    logger.error('Invalid configuration detected:', new Error(JSON.stringify(errors, null, 2)));
-    
-    if (isProdOrStaging) {
-      logger.error('CRITICAL: Production/staging environment started with invalid configuration. Terminating process.');
-      process.exit(1);
-    }
-    
-    logger.warn('Continuing in development mode with schema warnings...');
-    activeConfig = rawConfig as any as Config;
-  } else {
-    activeConfig = result.data;
-    try {
-      enforceStellarConfiguration(activeConfig, env);
-    } catch (error) {
-      logger.error(
-        'CRITICAL CONFIGURATION ERROR: Inconsistent Stellar network or contract configuration detected!',
-        error as Error,
-      );
-      if (isProdOrStaging) {
-        process.exit(1);
-      }
-      throw error;
-    }
-    logger.info(`Configuration loaded successfully for environment: ${activeConfig.environment}`);
-  }
+  activeConfig = validateConfig(rawConfig, env);
+  logger.info(`Configuration loaded successfully for environment: ${activeConfig.environment}`);
 
   if (activeConfig.environment === 'production') {
     await secretManager.checkSecretRotation('JWT_SECRET', 90);

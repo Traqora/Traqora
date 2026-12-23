@@ -10,6 +10,8 @@ export type BookingStatus =
   | 'onchain_pending'
   | 'onchain_submitted'
   | 'confirmed'
+  | 'cancelled'
+  | 'CANCELED'
   | 'failed'
   | 'refunded'
   | 'refund_rejected';
@@ -22,6 +24,10 @@ export class Booking {
   @Index()
   @Column({ type: 'varchar', length: 128, nullable: true })
   idempotencyKey?: string | null;
+
+  @Index()
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  walletAddress?: string | null;
 
   @ManyToOne(() => Flight, { eager: true })
   flight!: Flight;
@@ -49,29 +55,6 @@ export class Booking {
   @Column({ type: 'varchar', length: 128, nullable: true })
   sorobanTxHash?: string | null;
 
-  /**
-   * For fee-bump submissions, `sorobanTxHash` is the outer envelope hash and
-   * this is the inner transaction hash (#923). Equal to `sorobanTxHash` for
-   * ordinary transactions.
-   */
-  @Index()
-  @Column({ type: 'varchar', length: 128, nullable: true })
-  sorobanInnerTxHash?: string | null;
-
-  @Index()
-  @Column({ type: 'varchar', length: 128, nullable: true })
-  sorobanFeeBumpTxHash?: string | null;
-
-  @Column({ type: 'boolean', default: false })
-  sorobanIsFeeBump!: boolean;
-
-  /**
-   * Stable, privacy-safe reference published in the transaction memo (#924).
-   */
-  @Index({ unique: true })
-  @Column({ type: 'varchar', length: 64, nullable: true })
-  bookingReference?: string | null;
-
   @Column({ type: 'bigint', nullable: true })
   sorobanBookingId?: string | null;
 
@@ -80,6 +63,24 @@ export class Booking {
 
   @Column({ type: 'text', nullable: true })
   lastError?: string | null;
+
+  /** Supplier's offer id, copied from the stored offer (#914). */
+  @Index()
+  @Column({ type: 'varchar', length: 256, nullable: true })
+  providerOfferId?: string | null;
+
+  /** Stored supplier offer this booking was made from (#1050). */
+  @Index()
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'varchar' : 'uuid', nullable: true })
+  supplierOfferId?: string | null;
+
+  /**
+   * Frozen copy of the itinerary purchased (#1060): route, times, carrier,
+   * price paid, offer reference and any reprice confirmation. Survives later
+   * changes to the flights row or offer expiry/purge.
+   */
+  @Column({ type: process.env.NODE_ENV === 'test' ? 'simple-json' : 'jsonb', nullable: true })
+  itinerarySnapshot?: Record<string, unknown> | null;
 
   @CreateDateColumn({ type: process.env.NODE_ENV === 'test' ? 'datetime' : 'timestamptz' })
   createdAt!: Date;

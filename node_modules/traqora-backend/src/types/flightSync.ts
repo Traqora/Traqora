@@ -44,13 +44,16 @@ export interface AmadeusSegment {
     at: string;
     terminal?: string;
   };
+  /** Marketing carrier. */
+  carrierCode?: string;
   operatingAirline: {
     carrierCode: string;
   };
   aircraft: {
     code: string;
   };
-  operating: string;
+  /** The live API sends `{ carrierCode }`; older fixtures carry a string. */
+  operating: string | { carrierCode?: string };
   number: string;
   aircraft_type?: string;
   class?: string;

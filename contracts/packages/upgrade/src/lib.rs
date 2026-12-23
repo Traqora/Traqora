@@ -1,7 +1,6 @@
 #![cfg_attr(not(test), no_std)]
 use access::AccessControl;
-use contract_events::{Action, Domain};
-use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env};
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, BytesN, Env};
 
 // Upgrade module for safe contract updates with 48-hour timelock
 
@@ -105,10 +104,8 @@ impl UpgradeContract {
         UpgradeStorage::set_scheduled_upgrade(&env, &upgrade);
 
         // Emit event
-        contract_events::emit(
-            &env,
-            Domain::Upgrade,
-            Action::Scheduled,
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("scheduled")),
             (new_wasm_hash, current_time, admin),
         );
     }
@@ -148,10 +145,8 @@ impl UpgradeContract {
         UpgradeStorage::set_scheduled_upgrade(&env, &executed_upgrade);
 
         // Emit event
-        contract_events::emit(
-            &env,
-            Domain::Upgrade,
-            Action::Executed,
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("executed")),
             (executed_upgrade.new_wasm_hash, current_time, admin),
         );
     }
@@ -179,7 +174,10 @@ impl UpgradeContract {
         AccessControl::require_owner(&env, &owner);
         UpgradeStorage::set_timelock_duration(&env, duration);
 
-        contract_events::emit(&env, Domain::Upgrade, Action::Timelock, (duration, owner));
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("timelock")),
+            (duration, owner),
+        );
     }
 
     /// Cancel a pending upgrade
@@ -193,10 +191,8 @@ impl UpgradeContract {
 
         UpgradeStorage::clear_scheduled_upgrade(&env);
 
-        contract_events::emit(
-            &env,
-            Domain::Upgrade,
-            Action::Cancelled,
+        env.events().publish(
+            (symbol_short!("upgrade"), symbol_short!("cancelled")),
             (upgrade.new_wasm_hash, owner),
         );
     }
@@ -223,6 +219,7 @@ impl UpgradeContract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use access::Role;
     use soroban_sdk::testutils::Address as _;
     use soroban_sdk::testutils::Ledger;
 

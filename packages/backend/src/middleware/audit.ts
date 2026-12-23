@@ -1,22 +1,25 @@
 import { NextFunction, Request, Response } from 'express';
+import { randomUUID } from 'crypto';
 import { AppDataSource, initDataSource } from '../db/dataSource';
 import { SecurityAuditLog, SecurityAction, ActorType } from '../db/entities/SecurityAuditLog';
 import { getLogger } from '../services/logger';
 import '../types/express/index.d';
 
 export interface AuditOptions {
-  action: SecurityAction;
+  action: SecurityAction | ((req: Request, res: Response) => SecurityAction);
   resource: string;
   getResourceId?: (req: Request, res: Response) => string | undefined | null;
   getDetails?: (req: Request, res: Response) => Record<string, unknown> | undefined | null;
   includeBody?: boolean;
   includeQuery?: boolean;
+  includeFailures?: boolean;
   maskFields?: string[];
 }
 
 const SENSITIVE_FIELDS = [
   'password', 'token', 'secret', 'authorization', 'api_key', 'apikey',
-  'jwt', 'refresh_token', 'ssn', 'credit_card', 'cvv', 'pin',
+  'jwt', 'refresh_token', 'signature', 'nonce', 'recovery_code', 'recoverycode', 'backupcode', 'code',
+  'ssn', 'credit_card', 'cvv', 'pin',
   'stripe_key', 'private_key',
 ];
 
@@ -61,7 +64,7 @@ function determineActorEmail(req: Request): string | undefined | null {
 }
 
 export function auditLog(options: AuditOptions) {
-  const { action, resource, getResourceId, getDetails, includeBody, includeQuery, maskFields } = options;
+  const { action, resource, getResourceId, getDetails, includeBody, includeQuery, includeFailures, maskFields } = options;
   const logger = getLogger({ component: 'audit-middleware' });
 
   return (req: Request, res: Response, next: NextFunction): void => {
@@ -71,7 +74,8 @@ export function auditLog(options: AuditOptions) {
       const method = req.method.toUpperCase();
       const mutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
       const success = res.statusCode >= 200 && res.statusCode < 300;
-      if (!mutation || !success) return;
+      if (!mutation || (!success && !includeFailures)) return;
+      const eventAction = typeof action === 'function' ? action(req, res) : action;
 
       (async () => {
         try {
@@ -93,12 +97,13 @@ export function auditLog(options: AuditOptions) {
           if (includeQuery && req.query) meta.query = redactFields(req.query as Record<string, unknown>, maskFields);
 
           const entity = repo.create({
+            id: randomUUID(),
             userId: determineActorType(req) === 'user' ? determineActorId(req) : null,
             userEmail: determineActorType(req) === 'user' ? determineActorEmail(req) : null,
             adminId: determineActorType(req) === 'admin' ? determineActorId(req) : null,
             adminEmail: determineActorType(req) === 'admin' ? determineActorEmail(req) : null,
             actorType: determineActorType(req),
-            action,
+            action: eventAction,
             resource,
             resourceId: resourceId ?? undefined,
             details,
@@ -108,13 +113,14 @@ export function auditLog(options: AuditOptions) {
             sessionId: (req as unknown as Record<string, unknown>).sessionID as string || null,
             previousLogHash: previousHash,
             logHash: '',
+            createdAt: new Date(),
           });
 
           entity.logHash = entity.generateLogHash(previousHash);
           await repo.save(entity);
 
           logger.info('Audit log recorded', {
-            action,
+            action: eventAction,
             resource,
             resourceId,
             actorType: entity.actorType,
@@ -122,7 +128,7 @@ export function auditLog(options: AuditOptions) {
           });
         } catch (err) {
           logger.warn('Failed to write audit log', {
-            action,
+            action: eventAction,
             resource,
             error: err instanceof Error ? err.message : String(err),
           });

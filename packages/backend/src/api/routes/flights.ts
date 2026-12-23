@@ -6,7 +6,27 @@ import { z } from "zod";
 import { FlightSearchService } from "../../services/flightSearchService";
 import { CurrencyService } from "../../services/currencyService";
 import { FareRulesService, FareClass } from "../../services/fareRulesService";
-import { BadRequestError } from "../../utils/errors";
+import { FlightProviderUnavailableError } from "../../services/failoverFlightDataProvider";
+import { SupplierError } from "../../services/supplier/supplierErrors";
+import { clientDisconnectSignal } from "../../utils/clientDisconnect";
+import { BadRequestError, NotFoundError, TooManyRequestsError } from "../../utils/errors";
+import { convertFlightSearchResultCurrency } from "../../services/flightSearchCurrency";
+import {
+  SearchJobLimitError,
+  SearchJobRequest,
+  SearchJobService,
+} from "../../services/searchJobService";
+import { searchAirports } from "../../services/airports/airportRegistry";
+import {
+  FlightSearchBody,
+  FlightRoundTripSearchBody,
+  FlightSearchQuery,
+  airportCodeSchema,
+  assertSupportedSearchCombinations,
+  flightSearchBodySchema,
+  flightRoundTripSearchBodySchema,
+  flightSearchQuerySchema,
+} from "../schemas/flightSearch";
 import { invalidateFlightSearchCacheForFlight } from "../../services/cache";
 import { requireAuth } from "../../middleware/authMiddleware";
 import { SearchHistoryEntry } from "../../db/entities/SearchHistoryEntry";
@@ -29,60 +49,6 @@ import {
   SearchMemoryRepositories,
 } from "../../services/searchMemoryService";
 
-const searchQuerySchema = z
-  .object({
-    from: z.string().min(3).max(3).optional(),
-    to: z.string().min(3).max(3).optional(),
-    origin: z.string().min(3).max(3).optional(),
-    destination: z.string().min(3).max(3).optional(),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    passengers: z.coerce.number().int().min(1).max(9),
-    class: z.enum(["economy", "premium_economy", "business", "first"]).default("economy"),
-    price_min: z.coerce.number().int().nonnegative().optional(),
-    price_max: z.coerce.number().int().nonnegative().optional(),
-    airlines: z
-      .string()
-      .optional()
-      .transform((value: string | undefined) =>
-        value
-          ? value.split(",").map((airline: string) => airline.trim())
-          : undefined,
-      ),
-    stops: z
-      .string()
-      .optional()
-      .transform((value: string | undefined) => {
-        if (!value) {
-          return undefined;
-        }
-        const parsed = value
-          .split(",")
-          .map((s) => parseInt(s.trim(), 10))
-          .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 2);
-        return parsed.length > 0 ? parsed : undefined;
-      }),
-    duration_max: z.coerce.number().int().min(30).max(2000).optional(),
-    departure_after: z.string().datetime({ offset: true }).optional(),
-    departure_before: z.string().datetime({ offset: true }).optional(),
-    sort: z
-      .enum(["price", "duration", "departure_time", "rating"])
-      .default("price"),
-    sort_order: z.enum(["asc", "desc"]).optional(),
-    cursor: z.string().optional(),
-    page_size: z.coerce.number().int().min(1).max(100).default(20),
-    currency: z.string().length(3).default("USD"),
-  })
-  .superRefine((query, ctx) => {
-    const hasFromTo = Boolean(query.from && query.to);
-    const hasOriginDestination = Boolean(query.origin && query.destination);
-
-    if (!hasFromTo && !hasOriginDestination) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Provide either from/to or origin/destination",
-      });
-    }
-  });
 
 const convertSchema = z.object({
   amount: z.coerce.number().positive(),
@@ -91,8 +57,8 @@ const convertSchema = z.object({
 });
 
 const segmentSchema = z.object({
-  origin: z.string().length(3),
-  destination: z.string().length(3),
+  origin: airportCodeSchema,
+  destination: airportCodeSchema,
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   passengers: z.coerce.number().int().min(1).max(9),
   travelClass: z
@@ -105,6 +71,10 @@ const multiCitySchema = z.object({
   passengers: z.coerce.number().int().min(1).max(9),
   sortBy: z.enum(["total_price", "total_duration"]).optional(),
   sortOrder: z.enum(["asc", "desc"]).optional(),
+  /** Explicit trip-shape marker; anything but multi_city is rejected. */
+  tripType: z.literal("multi_city").optional(),
+  /** Round-trip fields have no meaning for a multi-city itinerary. */
+  returnDate: z.never().optional(),
 });
 
 const searchMemoryPayloadSchema = z.object({
@@ -121,10 +91,44 @@ const savedSearchSchema = searchMemoryPayloadSchema.extend({
 
 const HISTORY_LIMIT = 10;
 
+/** Supplier failures keep their documented code and status; anything else is a bad request. */
+const toSearchError = (error: any, fallback: string): Error => {
+  if (error instanceof FlightProviderUnavailableError) return error.supplierError;
+  if (error instanceof SupplierError) return error;
+  return new BadRequestError(error.message || fallback);
+};
+
+type ParsedSearchQuery = FlightSearchQuery | FlightSearchBody;
+
+/** Maps the validated query/body shape onto the service's search criteria. */
+const toSearchRequest = (q: ParsedSearchQuery): SearchJobRequest => ({
+  from: q.origin || q.from || "",
+  to: q.destination || q.to || "",
+  date: q.date,
+  passengers: q.passengers,
+  travelClass: q.class,
+  priceMin: q.price_min,
+  priceMax: q.price_max,
+  airlines: q.airlines,
+  stops: q.stops,
+  durationMax: q.duration_max,
+  sortBy: q.sort,
+  sortOrder: q.sort_order,
+  cursor: q.cursor,
+  pageSize: q.page_size,
+  currency: q.currency,
+});
+
+/** Rejects requests no provider can serve, with a stable error code. */
+const assertSearchCombinations = (q: ParsedSearchQuery) => {
+  assertSupportedSearchCombinations(q);
+};
+
 export const createFlightRoutes = (
   flightSearchService: FlightSearchService,
   searchRateLimitMiddleware?: (req: Request, res: Response, next: NextFunction) => Promise<void>,
   flexibleSearchService: FlexibleSearchService = createFlexibleSearchService(flightSearchService),
+  searchJobService?: SearchJobService,
 ) => {
   const router = Router();
   const currencyService = CurrencyService.getInstance();
@@ -151,111 +155,234 @@ export const createFlightRoutes = (
   }
 
   router.get("/airports", asyncHandler(async (req, res) => {
-    const q = (req.query.q as string || "").toLowerCase();
-    const allAirports = [
-      { code: "JFK", city: "New York", name: "John F. Kennedy International" },
-      { code: "LAX", city: "Los Angeles", name: "Los Angeles International" },
-      { code: "ORD", city: "Chicago", name: "O'Hare International" },
-      { code: "MIA", city: "Miami", name: "Miami International" },
-      { code: "SFO", city: "San Francisco", name: "San Francisco International" },
-      { code: "LAS", city: "Las Vegas", name: "McCarran International" },
-      { code: "SEA", city: "Seattle", name: "Seattle-Tacoma International" },
-      { code: "DEN", city: "Denver", name: "Denver International" },
-      { code: "LHR", city: "London", name: "Heathrow Airport" },
-      { code: "CDG", city: "Paris", name: "Charles de Gaulle" },
-      { code: "FRA", city: "Frankfurt", name: "Frankfurt Airport" },
-      { code: "HND", city: "Tokyo", name: "Haneda Airport" },
-      { code: "DXB", city: "Dubai", name: "Dubai International" },
-      { code: "SYD", city: "Sydney", name: "Sydney Airport" },
-      { code: "YYZ", city: "Toronto", name: "Toronto Pearson" },
-    ];
-    if (!q) {
-      return res.json({ success: true, data: allAirports.slice(0, 8) });
-    }
-    const filtered = allAirports.filter(a => 
-      a.code.toLowerCase().includes(q) || 
-      a.city.toLowerCase().includes(q) || 
-      a.name.toLowerCase().includes(q)
-    );
-    res.json({ success: true, data: filtered });
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    res.json({ success: true, data: searchAirports(q) });
   }));
 
+  /** Shared executor for the synchronous one-way search endpoints. */
+  const executeOneWaySearch = async (q: ParsedSearchQuery, res: Response) => {
+    assertSearchCombinations(q);
+
+    const signal = clientDisconnectSignal(res);
+    const { currency: _currency, ...criteria } = toSearchRequest(q);
+
+    try {
+      const result = await flightSearchService.searchFlights(criteria, { signal });
+      const converted = await convertFlightSearchResultCurrency(result, q.currency);
+      return res.status(200).json(converted);
+    } catch (error: any) {
+      // Nobody is left to answer.
+      if (signal.aborted) return;
+      throw toSearchError(error, "Invalid request");
+    }
+  };
+
+  const executeRoundTripSearch = async (q: FlightRoundTripSearchBody, res: Response) => {
+    assertSupportedSearchCombinations({
+      tripType: "one_way",
+      stops: q.stops,
+      airlines: q.airlines,
+      price_min: q.price_min,
+      price_max: q.price_max,
+    });
+
+    const signal = clientDisconnectSignal(res);
+    const { currency: _currency, ...baseCriteria } = toSearchRequest(q as FlightSearchBody);
+    const origin = q.origin || q.from || "";
+    const destination = q.destination || q.to || "";
+
+    try {
+      const [outbound, inbound] = await Promise.all([
+        flightSearchService.searchFlights(
+          {
+            ...baseCriteria,
+            from: origin,
+            to: destination,
+            date: q.date,
+            cursor: q.outbound_cursor,
+          },
+          { signal },
+        ),
+        flightSearchService.searchFlights(
+          {
+            ...baseCriteria,
+            from: destination,
+            to: origin,
+            date: q.returnDate,
+            cursor: q.inbound_cursor,
+          },
+          { signal },
+        ),
+      ]);
+
+      if (signal.aborted) return;
+      const [outboundConverted, inboundConverted] = await Promise.all([
+        convertFlightSearchResultCurrency(outbound, q.currency),
+        convertFlightSearchResultCurrency(inbound, q.currency),
+      ]);
+      return res.status(200).json({
+        outbound: outboundConverted,
+        inbound: inboundConverted,
+      });
+    } catch (error: any) {
+      if (signal.aborted) return;
+      throw toSearchError(error, "Invalid round-trip search request");
+    }
+  };
+
   router.get("/search", asyncHandler(async (req, res) => {
-    const parsed = searchQuerySchema.safeParse(req.query);
+    const parsed = flightSearchQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       throw new BadRequestError("Invalid search query parameters", parsed.error.flatten());
     }
 
-    const q = parsed.data;
-    if (
-      q.price_min !== undefined &&
-      q.price_max !== undefined &&
-      q.price_min > q.price_max
-    ) {
-      throw new BadRequestError("price_min must be less than or equal to price_max");
-    }
-
-    if (
-      q.departure_after !== undefined &&
-      q.departure_before !== undefined &&
-      new Date(q.departure_after).getTime() > new Date(q.departure_before).getTime()
-    ) {
-      throw new BadRequestError("departure_after must be less than or equal to departure_before");
-    }
-
-    const targetCurrency = q.currency.toUpperCase();
-
-    try {
-      const result = await flightSearchService.searchFlights({
-        from: (q.origin || q.from || "").toUpperCase(),
-        to: (q.destination || q.to || "").toUpperCase(),
-        date: q.date,
-        passengers: q.passengers,
-        travelClass: q.class,
-        priceMin: q.price_min,
-        priceMax: q.price_max,
-        airlines: q.airlines,
-        stops: q.stops,
-        durationMax: q.duration_max,
-        departureAfter: q.departure_after,
-        departureBefore: q.departure_before,
-        sortBy: q.sort,
-        sortOrder: q.sort_order,
-        cursor: q.cursor,
-        pageSize: q.page_size,
-      });
-
-      if (targetCurrency !== "USD") {
-        const convertedData = await Promise.all(
-          result.data.map(async (flight) => {
-            const usdPrice = flight.pricing.usd;
-            const xlmPrice = flight.pricing.xlm;
-            try {
-              const conversion = await currencyService.convert(usdPrice, "USD", targetCurrency);
-              return {
-                ...flight,
-                price: conversion.total,
-                pricing: {
-                  ...flight.pricing,
-                  [targetCurrency.toLowerCase()]: conversion.total,
-                  usd: usdPrice,
-                  xlm: xlmPrice,
-                },
-                currency: targetCurrency,
-              };
-            } catch {
-              return flight;
-            }
-          }),
-        );
-        return res.status(200).json({ ...result, data: convertedData });
-      }
-
-      return res.status(200).json(result);
-    } catch (error: any) {
-      throw new BadRequestError(error.message || "Invalid request");
-    }
+    return executeOneWaySearch(parsed.data, res);
   }));
+
+  // Dedicated one-way search endpoint: same contract as GET /search but takes
+  // the criteria as a JSON body, which suits clients that build complex
+  // queries programmatically.
+  router.post("/search/one-way", asyncHandler(async (req, res) => {
+    const parsed = flightSearchBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestError("Invalid one-way search parameters", parsed.error.flatten());
+    }
+
+    return executeOneWaySearch(parsed.data, res);
+  }));
+
+  router.post("/search/round-trip", asyncHandler(async (req, res) => {
+    const parsed = flightRoundTripSearchBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestError("Invalid round-trip search parameters", parsed.error.flatten());
+    }
+
+
+
+    const parseJobRequest = (body: unknown): SearchJobRequest => {
+      const parsed = flightSearchBodySchema.safeParse(body ?? {});
+      if (!parsed.success) {
+        throw new BadRequestError("Invalid search job parameters", parsed.error.flatten());
+      }
+      assertSearchCombinations(parsed.data);
+      return toSearchRequest(parsed.data);
+    };
+
+    router.post(
+      "/search/jobs",
+      asyncHandler(async (req: Request, res: Response) => {
+        const request = parseJobRequest(req.body);
+        try {
+          const job = searchJobService.startJob(request, jobOwnerKey(req));
+          return res.status(202).json({ success: true, data: job });
+        } catch (error) {
+          if (error instanceof SearchJobLimitError) {
+            throw new TooManyRequestsError(error.message);
+          }
+          throw error;
+        }
+      }),
+    );
+
+    router.get(
+      "/search/jobs/:id",
+      asyncHandler(async (req: Request, res: Response) => {
+        const job = searchJobService.getJob(req.params.id, jobOwnerKey(req));
+        if (!job) {
+          throw new NotFoundError("Search job not found");
+        }
+        return res.json({ success: true, data: job });
+      }),
+    );
+
+    // Server-Sent Events stream of job progress. Events are replayed from the
+    // job's buffer so a client that connects late still sees the full history;
+    // the stream closes after the terminal event.
+    router.get(
+      "/search/jobs/:id/events",
+      asyncHandler(async (req: Request, res: Response) => {
+        const ownerKey = jobOwnerKey(req);
+        const jobId = req.params.id;
+        if (!searchJobService.getJob(jobId, ownerKey)) {
+          throw new NotFoundError("Search job not found");
+        }
+
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.flushHeaders?.();
+
+        let lastSeq = 0;
+        let finished = false;
+
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearInterval(pollTimer);
+          clearInterval(heartbeatTimer);
+          res.end();
+        };
+
+        const sendEvent = (event: {
+          seq: number;
+          type: string;
+          status?: string;
+          stage?: string;
+          progress?: number;
+          message?: string;
+          at: string;
+        }) => {
+          res.write(`id: ${event.seq}\n`);
+          res.write(`event: ${event.type}\n`);
+          res.write(`data: ${JSON.stringify(event)}\n\n`);
+          if (
+            event.type === "result" ||
+            event.type === "error" ||
+            event.status === "cancelled" ||
+            event.status === "failed" ||
+            event.status === "completed"
+          ) {
+            // Let the terminal frame flush before closing.
+            setTimeout(finish, 50);
+          }
+        };
+
+        const pollTimer = setInterval(() => {
+          const current = searchJobService.getJob(jobId, ownerKey);
+          if (!current) {
+            finish();
+            return;
+          }
+          for (const event of current.events) {
+            if (event.seq > lastSeq) {
+              lastSeq = event.seq;
+              sendEvent(event);
+            }
+          }
+        }, 200);
+
+        const heartbeatTimer = setInterval(() => {
+          res.write(": heartbeat\n\n");
+        }, 15_000);
+
+        req.on("close", finish);
+      }),
+    );
+
+    router.post(
+      "/search/jobs/:id/cancel",
+      asyncHandler(async (req: Request, res: Response) => {
+        const job = searchJobService.cancelJob(req.params.id, jobOwnerKey(req));
+        if (!job) {
+          throw new NotFoundError("Search job not found");
+        }
+        return res.json({ success: true, data: job });
+      }),
+    );
+  }
 
   router.post(
     "/multi-city",
@@ -267,11 +394,13 @@ export const createFlightRoutes = (
 
       const { segments, passengers, sortBy, sortOrder } = parsed.data;
 
+      const signal = clientDisconnectSignal(res);
+
       try {
         const itinerary = await flexibleSearchService.searchMultiCity({
           segments: segments.map((s) => ({
-            origin: s.origin.toUpperCase(),
-            destination: s.destination.toUpperCase(),
+            origin: s.origin,
+            destination: s.destination,
             date: s.date,
             passengers: s.passengers,
             travelClass: s.travelClass,
@@ -279,11 +408,12 @@ export const createFlightRoutes = (
           passengers,
           sortBy,
           sortOrder,
-        });
+        }, { signal });
 
         return res.status(200).json({ success: true, data: itinerary });
       } catch (error: any) {
-        throw new BadRequestError(error.message || "Invalid multi-city request");
+        if (signal.aborted) return;
+        throw toSearchError(error, "Invalid multi-city request");
       }
     }),
   );

@@ -7,7 +7,7 @@ import type { Flight } from "./flight-card"
  * `getSearchUiState` is the single source of truth for which state applies;
  * ResultsList and the search page must derive their UI from it.
  */
-export type SearchUiState = "idle" | "loading" | "success" | "empty" | "error"
+export type SearchUiState = "idle" | "loading" | "success" | "empty" | "error" | "partial"
 
 export interface SearchStateInput {
   /** True once a search has been submitted at least once in this session (URL prefill counts). */
@@ -18,16 +18,19 @@ export interface SearchStateInput {
   error: string | null
   /** Number of results currently held for the active search (may include cached results). */
   resultCount: number
+  /** False means at least one provider failed while assembling the response. */
+  providerResultsComplete?: boolean
 }
 
 /**
  * Derive the current UI state from the raw search signals.
  *
  * Selection rules (in priority order):
- * 1. `error !== null`                     -> "error"   (an error always wins, even with stale results)
- * 2. `isLoading && resultCount === 0`     -> "loading" (first results are still arriving)
- * 3. `!isLoading && resultCount === 0`    -> "empty"  when `hasSearched`, else "idle"
- * 4. otherwise (resultCount > 0)          -> "success"
+ * 1. `providerResultsComplete === false` -> "partial"
+ * 2. `error !== null`                     -> "error"
+ * 3. `isLoading && resultCount === 0`     -> "loading" (first results are still arriving)
+ * 4. `resultCount === 0`                  -> "empty" when searched, else "idle"
+ * 5. otherwise (resultCount > 0)          -> "success"
  *
  * Error cases:
  * - `hasSearched` isn't tracked by the caller: default it to false, which renders "idle"
@@ -40,7 +43,9 @@ export function getSearchUiState({
   isLoading,
   error,
   resultCount,
+  providerResultsComplete = true,
 }: SearchStateInput): SearchUiState {
+  if (!providerResultsComplete) return "partial"
   if (error !== null) return "error"
   if (isLoading && resultCount === 0) return "loading"
   if (resultCount === 0) return hasSearched ? "empty" : "idle"

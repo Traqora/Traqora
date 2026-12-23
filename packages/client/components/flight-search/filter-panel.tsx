@@ -176,7 +176,7 @@ export function FilterPanel({
               value={localFilters.sortBy}
               onValueChange={(value: FilterOptions["sortBy"]) => updateFilter("sortBy", value)}
             >
-              <SelectTrigger className="flex-1">
+              <SelectTrigger className="flex-1" aria-label="Sort flights by">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -190,7 +190,7 @@ export function FilterPanel({
               value={localFilters.sortOrder}
               onValueChange={(value: FilterOptions["sortOrder"]) => updateFilter("sortOrder", value)}
             >
-              <SelectTrigger className="w-20">
+              <SelectTrigger className="w-20" aria-label="Sort direction">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

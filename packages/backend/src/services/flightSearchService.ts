@@ -8,11 +8,15 @@ import {
 } from '../repositories/flightRepository';
 import {
   EnrichedFlight,
+  FlightKeysetCursor,
   FlightSearchCriteria,
   FlightSearchResponse,
   SortOrder,
 } from '../types/flight';
+import { flightSortValue } from './flightSortKey';
 import {
+  FlightSearchOptions,
+  FlightSearchStage,
   OffchainFlightDataProvider,
   RepositoryOffchainFlightDataProvider,
 } from './offchainFlightDataProvider';
@@ -20,14 +24,31 @@ import {
   FailoverFlightDataProvider,
   NamedFlightDataProvider,
 } from './failoverFlightDataProvider';
+import { SupplierError } from './supplier/supplierErrors';
 import { AmadeusFlightDataProvider } from './amadeus/amadeusFlightDataProvider';
 import { sloMeasure } from '../monitoring/slo';
 import { createFlightRegistryService, FlightRegistryService } from './flightRegistryService';
-import { measureAsync } from './metrics';
+import {
+  flightInventoryInconsistencyKind,
+} from './flightInventoryConsistency';
+import { measureAsync, recordFlightInventoryInconsistency } from './metrics';
 import { buildFlightSearchCacheKey, getFlightSearchCache, getOrSetFlightSearchCache } from './cache';
+import { formatAirportLocalTime } from '../utils/airportTimezones';
 
 interface CursorPayload {
+  /** Legacy offset pagination (pre-keyset cursors). */
+  offset?: number;
+  /** Keyset position: value of the sort column + id tiebreaker on the last row. */
+  k?: { v: number | string; id: string };
+  /** Sort binding — a cursor is only valid for the search shape that produced it. */
+  s?: FlightSearchCriteria['sortBy'];
+  o?: SortOrder;
+  p?: number;
+}
+
+interface DecodedCursor {
   offset: number;
+  keyset?: FlightKeysetCursor;
 }
 
 const defaultSortOrder = (sortBy: FlightSearchCriteria['sortBy']): SortOrder => {
@@ -38,7 +59,7 @@ const encodeCursor = (payload: CursorPayload): string => {
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
 };
 
-const decodeCursor = (cursor?: string): CursorPayload => {
+const decodeCursor = (cursor: string | undefined, criteria: FlightSearchCriteria): DecodedCursor => {
   if (!cursor) {
     return { offset: 0 };
   }
@@ -47,11 +68,26 @@ const decodeCursor = (cursor?: string): CursorPayload => {
     const decoded = Buffer.from(cursor, 'base64url').toString('utf8');
     const parsed = JSON.parse(decoded) as CursorPayload;
 
-    if (typeof parsed.offset !== 'number' || parsed.offset < 0) {
-      throw new Error('Invalid cursor offset');
+    // Legacy offset cursors remain valid for backwards compatibility.
+    if (parsed.k === undefined) {
+      if (typeof parsed.offset !== 'number' || parsed.offset < 0) {
+        throw new Error('Invalid cursor offset');
+      }
+      return { offset: parsed.offset };
     }
 
-    return parsed;
+    const keyset = parsed.k;
+    if (
+      typeof keyset.id !== 'string' ||
+      (typeof keyset.v !== 'number' && typeof keyset.v !== 'string') ||
+      parsed.s !== criteria.sortBy ||
+      parsed.o !== criteria.sortOrder ||
+      parsed.p !== criteria.pageSize
+    ) {
+      throw new Error('Invalid cursor value');
+    }
+
+    return { offset: 0, keyset: { sortValue: keyset.v, id: keyset.id } };
   } catch (_error) {
     throw new Error('Invalid cursor value');
   }
@@ -72,6 +108,22 @@ const toXlm = (usdPrice: number, xlmUsdRate: number): number => {
 
   return Number((usdPrice / xlmUsdRate).toFixed(2));
 };
+
+export function airportLocalDisplayContext(flight: Flight) {
+  const departure = formatAirportLocalTime(flight.departure_time, flight.from);
+  const arrival = flight.arrival_time
+    ? formatAirportLocalTime(flight.arrival_time, flight.to)
+    : undefined;
+
+  return {
+    departure_local_time: departure.localTime,
+    departure_time_zone: departure.timeZone,
+    ...(arrival && {
+      arrival_local_time: arrival.localTime,
+      arrival_time_zone: arrival.timeZone,
+    }),
+  };
+}
 
 export class FlightSearchService {
   private readonly provider: OffchainFlightDataProvider;
@@ -95,7 +147,10 @@ export class FlightSearchService {
     this.xlmUsdRate = xlmUsdRate;
   }
 
-  async searchFlights(criteria: FlightSearchCriteria): Promise<FlightSearchResponse> {
+  async searchFlights(
+    criteria: FlightSearchCriteria,
+    options: FlightSearchOptions = {}
+  ): Promise<FlightSearchResponse> {
     // Whole-search latency (including cache hits) is the user-facing SLO
     // metric for the booking funnel (issue #593).
     return sloMeasure('search', async () => {
@@ -105,37 +160,69 @@ export class FlightSearchService {
       // Read-through: a miss (or a cache outage) recomputes and re-caches under
       // the configured TTL, so entries never outlive `flightSearchCacheTtlSeconds`.
       return getOrSetFlightSearchCache(this.cache, cacheKey, this.cacheTtlSeconds, () =>
-        this.buildResponse(normalizedCriteria)
+        this.buildResponse(normalizedCriteria, options)
       );
     });
   }
 
   private async buildResponse(
-    normalizedCriteria: FlightSearchCriteria
+    normalizedCriteria: FlightSearchCriteria,
+    options: FlightSearchOptions
   ): Promise<FlightSearchResponse> {
-    const { offset } = decodeCursor(normalizedCriteria.cursor);
+    const { offset, keyset } = decodeCursor(normalizedCriteria.cursor, normalizedCriteria);
+    let providerResults: FlightSearchResponse['provider_results'];
+    const report = (stage: FlightSearchStage, progress: number, message?: string) => {
+      options.onProgress?.({ stage, progress, message });
+    };
 
+    report('provider_search', 0.1);
     const flights = await measureAsync('flight_search', 'provider_search', () =>
       this.provider.search(normalizedCriteria, {
         limit: normalizedCriteria.pageSize + 1,
         offset,
+        cursor: keyset,
+      }, {
+        ...options,
+        onProviderResults: (summary) => {
+          providerResults = summary;
+          options.onProviderResults?.(summary);
+        },
       })
     );
+    report('provider_search', 0.6, `${flights.length} offer(s) retrieved`);
+
+    // The repository provider cannot be interrupted, so check before starting the registry lookups.
+    if (options.signal?.aborted) {
+      throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+    }
 
     const hasMore = flights.length > normalizedCriteria.pageSize;
     const pageFlights = hasMore ? flights.slice(0, normalizedCriteria.pageSize) : flights;
 
+    report('registry_lookup', 0.7);
     const onChainStates = await measureAsync('flight_search', 'registry_state_lookup', () =>
       this.registryService.getStates(pageFlights)
     );
+    if (options.signal?.aborted) {
+      throw new SupplierError('SUPPLIER_REQUEST_CANCELLED');
+    }
+    report('enrichment', 0.85);
     const enrichedFlights: EnrichedFlight[] = pageFlights.reduce<EnrichedFlight[]>((acc, flight) => {
       const state = onChainStates[flight.id];
+      // Request-time inventory consistency check: flag drift between the
+      // repository view and the on-chain registry (the scheduled job covers
+      // flights that never appear in a search).
+      const inconsistency = flightInventoryInconsistencyKind(flight, state);
+      if (inconsistency) {
+        recordFlightInventoryInconsistency(inconsistency);
+      }
       if (!state?.listed || !state.reservable || state.available_seats < normalizedCriteria.passengers) {
         return acc;
       }
 
       acc.push({
         ...flight,
+        ...airportLocalDisplayContext(flight),
         pricing: {
           usd: flight.price,
           xlm: toXlm(flight.price, this.xlmUsdRate),
@@ -152,15 +239,29 @@ export class FlightSearchService {
       return acc;
     }, []);
 
+    // The cursor is a keyset position on the last raw provider row, so it stays
+    // valid even when on-chain enrichment filters flights out of the page.
+    const lastPageFlight = pageFlights[pageFlights.length - 1];
+    report('completed', 1);
+
     const response: FlightSearchResponse = {
       data: enrichedFlights,
       pagination: {
-        next_cursor: hasMore
-          ? encodeCursor({ offset: offset + normalizedCriteria.pageSize })
+        next_cursor: hasMore && lastPageFlight
+          ? encodeCursor({
+              k: {
+                v: flightSortValue(lastPageFlight, normalizedCriteria.sortBy),
+                id: lastPageFlight.id,
+              },
+              s: normalizedCriteria.sortBy,
+              o: normalizedCriteria.sortOrder,
+              p: normalizedCriteria.pageSize,
+            })
           : null,
         has_more: hasMore,
         page_size: normalizedCriteria.pageSize,
       },
+      ...(providerResults && { provider_results: providerResults }),
     };
 
     return response;

@@ -1,10 +1,29 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
+import { AppDataSource } from '../../db/dataSource';
+import { User } from '../../db/entities/User';
+import { UserPreference } from '../../db/entities/UserPreference';
+import { AccountDeletionRequest } from '../../db/entities/AccountDeletionRequest';
+import {
+  EmailVerificationRateLimitError,
+  EmailVerificationService,
+  InvalidEmailVerificationCodeError,
+} from '../../services/EmailVerificationService';
+import { AppError } from '../../services/ErrorHandlingService';
+import { requireAuth } from '../../middleware/authMiddleware';
+import { asyncHandler } from '../../utils/errorHandler';
+import { BadRequestError, NotFoundError } from '../../utils/errors';
+import { logger } from '../../utils/logger';
 
 
 const router = Router();
 
-const updatePreferencesSchema = userPreferencesSchema;
+const updatePreferencesSchema = z.object({
+  emailEnabled: z.boolean().optional(),
+  smsEnabled: z.boolean().optional(),
+  pushEnabled: z.boolean().optional(),
+  phoneNumber: z.string().trim().max(64).optional(),
+}).strict();
 
 const ensureAuthenticatedUser = (req: Request) => {
   const walletAddress = req.user?.walletAddress;
@@ -53,7 +72,17 @@ router.get(
       await preferenceRepo.save(preferences);
     }
 
-    return res.json({ success: true, data: preferences });
+    return res.json({
+      success: true,
+      data: {
+        email: preferences.email,
+        emailVerified: preferences.emailVerified,
+        emailEnabled: preferences.emailEnabled,
+        smsEnabled: preferences.smsEnabled,
+        pushEnabled: preferences.pushEnabled,
+        phoneNumber: preferences.phoneNumber,
+      },
+    });
   }),
 );
 
@@ -80,7 +109,84 @@ router.put(
     }
 
     await preferenceRepo.save(preferences);
-    return res.json({ success: true, data: preferences });
+    return res.json({
+      success: true,
+      data: {
+        email: preferences.email,
+        emailVerified: preferences.emailVerified,
+        emailEnabled: preferences.emailEnabled,
+        smsEnabled: preferences.smsEnabled,
+        pushEnabled: preferences.pushEnabled,
+        phoneNumber: preferences.phoneNumber,
+      },
+    });
+  }),
+);
+
+const requestEmailVerificationSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(320),
+}).strict();
+
+const confirmEmailVerificationSchema = z.object({
+  code: z.string().trim().regex(/^\d{6}$/),
+}).strict();
+
+router.post(
+  '/me/email-verification',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const walletAddress = ensureAuthenticatedUser(req);
+    const parsed = requestEmailVerificationSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestError('Validation error', parsed.error.flatten());
+    }
+
+    const verification = new EmailVerificationService(
+      AppDataSource.getRepository(UserPreference),
+    );
+    try {
+      const expiresAt = await verification.requestVerification(walletAddress, parsed.data.email);
+      return res.status(202).json({
+        success: true,
+        data: { email: parsed.data.email, expiresAt },
+      });
+    } catch (error) {
+      if (error instanceof EmailVerificationRateLimitError) {
+        throw new AppError('Please wait before requesting another verification code', {
+          statusCode: 429,
+          code: 'EMAIL_VERIFICATION_RATE_LIMITED',
+          retryable: true,
+        });
+      }
+      throw new AppError('Email verification could not be sent', {
+        statusCode: 503,
+        code: 'EMAIL_DELIVERY_UNAVAILABLE',
+        retryable: true,
+      });
+    }
+  }),
+);
+
+router.post(
+  '/me/email-verification/confirm',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const walletAddress = ensureAuthenticatedUser(req);
+    const parsed = confirmEmailVerificationSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestError('Validation error', parsed.error.flatten());
+    }
+
+    const verification = new EmailVerificationService(
+      AppDataSource.getRepository(UserPreference),
+    );
+    try {
+      await verification.verify(walletAddress, parsed.data.code);
+    } catch (error) {
+      if (!(error instanceof InvalidEmailVerificationCodeError)) throw error;
+      throw new BadRequestError('Invalid or expired email verification code');
+    }
+    return res.json({ success: true, data: { emailVerified: true } });
   }),
 );
 
@@ -112,7 +218,14 @@ router.get(
       exportedAt: new Date().toISOString(),
       userId: walletAddress,
       account: user ?? null,
-      preferences: preferences ?? null,
+      preferences: preferences ? {
+        email: preferences.email,
+        emailVerified: preferences.emailVerified,
+        emailEnabled: preferences.emailEnabled,
+        smsEnabled: preferences.smsEnabled,
+        pushEnabled: preferences.pushEnabled,
+        phoneNumber: preferences.phoneNumber,
+      } : null,
       omitted: {
         bookings: 'not linked to a wallet-based user identity in the current schema',
         passengers: 'not linked to a wallet-based user identity in the current schema',
@@ -133,11 +246,8 @@ const deletionRequestSchema = z.object({
 
 /**
  * POST /users/me/deletion-request
- * Right-to-deletion request (issue #386). Creates a durable, auditable
- * request record rather than deleting immediately — actual erasure is a
- * follow-on operational process (verification window, data-retention
- * legal holds, etc.), which is intentionally out of scope for this
- * endpoint per the "no breaking changes" constraint.
+ * Creates a durable request. Account-only data is erased after the 30-day
+ * cancellation window; legally required booking and passenger records remain.
  */
 router.post(
   '/me/deletion-request',
@@ -169,6 +279,30 @@ router.post(
     logger.info('gdpr: deletion request created', { userId: walletAddress, requestId: request.id });
 
     return res.status(202).json({ success: true, data: request, alreadyPending: false });
+  }),
+);
+
+router.delete(
+  '/me/deletion-request',
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    const walletAddress = ensureAuthenticatedUser(req);
+    const deletionRepo = AppDataSource.getRepository(AccountDeletionRequest);
+    const pending = await deletionRepo.findOne({
+      where: { userId: walletAddress, status: 'pending' },
+    });
+    if (!pending) {
+      return res.json({ success: true, alreadyCancelled: true });
+    }
+
+    const result = await deletionRepo.update(
+      { id: pending.id, status: 'pending' },
+      { status: 'cancelled', processedAt: new Date() },
+    );
+    return res.json({
+      success: true,
+      alreadyCancelled: result.affected !== 1,
+    });
   }),
 );
 
@@ -421,13 +555,14 @@ router.get('/preferences', requireAuth, asyncHandler(async (req: Request, res: R
       pushOptedIn: preferences.pushOptedIn,
       pushOptInAt: preferences.pushOptInAt,
       email: preferences.email,
+      emailVerified: preferences.emailVerified,
       phoneNumber: preferences.phoneNumber,
     },
   });
 }));
 
 // PUT /api/v1/users/preferences - Update user notification preferences
-const updatePreferencesSchema = z.object({
+const legacyUpdatePreferencesSchema = z.object({
   emailEnabled: z.boolean().optional(),
   smsEnabled: z.boolean().optional(),
   pushEnabled: z.boolean().optional(),
@@ -435,14 +570,13 @@ const updatePreferencesSchema = z.object({
   pushReminderEnabled: z.boolean().optional(),
   pushRefundEnabled: z.boolean().optional(),
   pushPromoEnabled: z.boolean().optional(),
-  email: z.string().email().optional(),
   phoneNumber: z.string().optional(),
-});
+}).strict();
 
 router.put('/preferences', requireAuth, asyncHandler(async (req: Request, res: Response) => {
   await AppDataSource.initialize();
 
-  const parsed = updatePreferencesSchema.safeParse(req.body);
+  const parsed = legacyUpdatePreferencesSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
       error: {
@@ -488,6 +622,7 @@ router.put('/preferences', requireAuth, asyncHandler(async (req: Request, res: R
     success: true,
     data: {
       emailEnabled: preferences.emailEnabled,
+      emailVerified: preferences.emailVerified,
       smsEnabled: preferences.smsEnabled,
       pushEnabled: preferences.pushEnabled,
       pushBookingEnabled: preferences.pushBookingEnabled,

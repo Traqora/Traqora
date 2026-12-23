@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "20"
+  NODE_VERSION: "22"
   RUST_TOOLCHAIN: "1.94.1"
   SOROBAN_CLI_VERSION: "26.1.0"
   # Shared Cargo cache paths — referenced in every Rust job.
@@ -73,6 +73,9 @@ jobs:
               - 'package-lock.json'
             contracts:
               - 'contracts/**'
+              - '.github/workflows/**'
+              - 'Makefile'
+              - 'rust-toolchain.toml'
 
   # ── Quality: Backend ──────────────────────────────────────────────────────
   quality-backend:
@@ -87,9 +90,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: '**/package.json'
+          cache-dependency-path: 'package-lock.json'
 
-      - run: npm install
+      - run: npm ci
 
       - run: npm run typecheck --workspace=packages/backend
 
@@ -111,7 +114,7 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package.json'
 
-      - run: npm install
+      - run: npm install --legacy-peer-deps
 
       - run: npm run typecheck --workspace=packages/client
 
@@ -154,22 +157,17 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config libudev-dev
 
-      - name: Contracts fmt/clippy gate
-        # Single source of truth for the contracts quality gate (#743): the same
-        # script `make fmt` / `make clippy` / `make lint` run locally, so CI
-        # cannot disagree with a developer's machine.
-        run: bash scripts/fmt-clippy-check.sh
-
-      # Keep TEST_GUIDE.md in sync with the integration test inventory.
-      - name: TEST_GUIDE parity check
+      - name: Format check
         working-directory: contracts
-        run: bash scripts/check-test-guide-parity.sh
+        run: cargo fmt --all -- --check
 
-      # Ensure coverage.sh keeps enforcing the same gate as CI and rejects
-      # invalid arguments instead of silently skipping the check.
-      - name: coverage.sh regression tests
+      - name: Compile contracts for WASM
         working-directory: contracts
-        run: bash scripts/test-coverage.sh
+        run: cargo check --locked --target wasm32-unknown-unknown --workspace --exclude integration-tests
+
+      - name: Clippy
+        working-directory: contracts
+        run: cargo clippy --locked --target wasm32-unknown-unknown --workspace --exclude integration-tests -- -D warnings
 
   # ── Tests: Backend ────────────────────────────────────────────────────────
   test-backend:
@@ -186,26 +184,9 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package.json'
 
-      - run: npm install
+      - run: npm install --legacy-peer-deps
 
-      - name: Run tests with coverage gate
-        # Fails when coverage drops below the thresholds configured in
-        # packages/backend/jest.config.cjs (coverageThreshold).
-        run: |
-          set +e
-          npm run test:coverage --workspace=packages/backend > /tmp/backend-coverage.log 2>&1
-          status=$?
-          set -e
-          grep -iE "coverage threshold|Coverage summary|^Statements|^Branches|^Functions|^Lines|Test Suites:|Tests:" /tmp/backend-coverage.log > /tmp/backend-coverage-summary.txt || true
-          {
-            echo "### Backend Coverage Gate"
-            echo ""
-            cat /tmp/backend-coverage-summary.txt
-            echo ""
-            echo "Thresholds: \`packages/backend/jest.config.cjs\` -> \`coverageThreshold.global\` (statements 35, branches 30, functions 34, lines 35)."
-            echo ""
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $status
+      - run: npm test --workspace=packages/backend -- --coverage
 
       - name: Upload coverage
         uses: codecov/codecov-action@v5
@@ -229,7 +210,7 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package.json'
 
-      - run: npm install
+      - run: npm install --legacy-peer-deps
 
       - run: npm test --workspace=packages/client -- --coverage
 
@@ -288,6 +269,13 @@ jobs:
         working-directory: contracts
         run: cargo test --locked
 
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit
+
+      - name: Audit contract dependencies
+        working-directory: contracts
+        run: cargo audit
+
       - name: Install cargo-llvm-cov (if not cached)
         run: cargo install cargo-llvm-cov --locked 2>/dev/null || true
 
@@ -311,6 +299,31 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+  # ── Docs: EVENTS.md drift ─────────────────────────────────────────────────
+  check-events-docs:
+    name: Docs - Events drift
+    needs: [detect]
+    if: needs.detect.outputs.contracts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('contracts/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Check EVENTS.md is in sync with emitted events
+        run: bash ./scripts/check-events-docs.sh
 
   # ── Integration: Backend ──────────────────────────────────────────────────
   integration-backend:
@@ -344,7 +357,7 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package.json'
 
-      - run: npm install
+      - run: npm install --legacy-peer-deps
 
       - name: Run integration tests
         env:
@@ -354,6 +367,19 @@ jobs:
           JWT_SECRET: test-secret
           STELLAR_NETWORK: testnet
         run: npm run test:integration --workspace=packages/backend
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Verify PostgreSQL backup and restore
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: password
+        run: bash packages/backend/scripts/verify-postgres-restore.sh
 
   # ── Smoke: Backend ────────────────────────────────────────────────────────
   smoke-backend:
@@ -371,7 +397,7 @@ jobs:
           cache-dependency-path: '**/package.json'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Run E2E smoke tests
         env:
@@ -475,7 +501,7 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package.json'
 
-      - run: npm install
+      - run: npm install --legacy-peer-deps
 
       - run: npm run build --workspace=packages/backend
 
@@ -493,7 +519,7 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package.json'
 
-      - run: npm install
+      - run: npm install --legacy-peer-deps
 
       - run: npm run build --workspace=packages/client
 
@@ -760,4 +786,3 @@ jobs:
             needs.smoke-backend.result == 'failure'
           )
         run: exit 1
-

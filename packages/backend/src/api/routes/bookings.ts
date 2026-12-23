@@ -1,3 +1,4 @@
+import { getBookingForRequester } from "../../middleware/bookingAccess";
 import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/authMiddleware";
@@ -23,9 +24,17 @@ import {
   mapPassengerToRequest,
 } from "../../services/specialAssistanceService";
 import type { SpecialAssistanceRequest } from "../../types/specialAssistance";
+import { AppError } from "../../services/ErrorHandlingService";
 import { bookingRateLimit, excludingPaths } from "../../middleware/rate-limit-tiers";
+import { supplierOfferStore } from "../../services/supplierOfferStore";
 
 const router = Router();
+
+router.param('id', (req, _res, next, bookingId) => {
+  getBookingForRequester(bookingId, req, [])
+    .then(() => next())
+    .catch(next);
+});
 
 // Per-tier booking rate limiting (#550), applied to every route on this
 // router except the Stripe webhook — see excludingPaths's doc comment.
@@ -98,14 +107,56 @@ const correctionRejectionSchema = z.object({
 const createBookingSchema = z.object({
   flightId: z.string().uuid(),
   passenger: passengerSchema,
+  // Offer identifiers and prices are never accepted from the client (#1050).
+  offerRef: z.string().uuid().optional(),
+  // Traveler's explicit acceptance of a repriced total (#917).
+  repriceAccepted: z.boolean().optional(),
 });
 
-import { BadRequestError, NotFoundError, ConflictError, InternalServerError } from "../../utils/errors";
+const createValidatedOfferBookingSchema = z.object({
+  flightId: z.string().uuid(),
+  passenger: passengerSchema,
+  offerRef: z.string().uuid(),
+  repriceAccepted: z.boolean().optional(),
+});
+
+import { BadRequestError, NotFoundError, ConflictError, InternalServerError, UnauthorizedError } from "../../utils/errors";
+
+export const FORBIDDEN_CLIENT_TOTAL_FIELDS = [
+  "amountCents",
+  "priceCents",
+  "totalCents",
+  "price",
+  "total",
+  "amount",
+  "subtotal",
+  "discountCents",
+] as const;
+
+/**
+ * Reject request payloads that attempt to supply client-controlled payment totals (#1082).
+ */
+export function assertNoClientPaymentTotal(body: unknown): void {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return;
+  }
+  const record = body as Record<string, unknown>;
+  const present = FORBIDDEN_CLIENT_TOTAL_FIELDS.filter((key) =>
+    Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined,
+  );
+  if (present.length > 0) {
+    throw new BadRequestError(
+      "Client-supplied payment totals are not accepted; payable totals are calculated server-side.",
+      { code: "CLIENT_CONTROLLED_TOTAL_FORBIDDEN", forbiddenFields: present },
+    );
+  }
+}
 
 router.post(
   "/",
   requireAuth,
   asyncHandler(async (req: Request, res: Response) => {
+    assertNoClientPaymentTotal(req.body);
     const parsed = createBookingSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new BadRequestError("Validation error", parsed.error.flatten());
@@ -120,6 +171,10 @@ router.post(
       flightId: parsed.data.flightId,
       passenger: parsed.data.passenger,
       walletAddress: req.user?.walletAddress,
+      ...(parsed.data.offerRef && { offerRef: parsed.data.offerRef }),
+      ...(parsed.data.repriceAccepted !== undefined && {
+        repriceAccepted: parsed.data.repriceAccepted,
+      }),
     });
 
     const bookingRepo = AppDataSource.getRepository(Booking);
@@ -158,6 +213,8 @@ router.post(
         passenger: parsed.data.passenger,
         idempotencyKey: idempotencyKeyHeader,
         walletAddress: req.user?.walletAddress,
+        offerRef: parsed.data.offerRef,
+        repriceAccepted: parsed.data.repriceAccepted,
       });
 
       // Update idempotency key with resource ID
@@ -169,13 +226,91 @@ router.post(
         data: booking,
       });
     } catch (error: any) {
+      // Log the internal error details server-side only; never expose supplier
+      // messages to the API caller.
       logger.error("Booking creation failed", { error: error.message });
       
+      if (error instanceof AppError) {
+        throw error;
+      }
       if (error.message === "Flight not found") {
         throw new NotFoundError(error.message);
       }
       throw new ConflictError(error.message || "Booking failed");
     }
+  }),
+);
+
+router.post(
+  "/from-offer",
+  requireAuth,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.user?.walletAddress) {
+      throw new UnauthorizedError("Authenticated traveler wallet is required");
+    }
+
+    const parsed = createValidatedOfferBookingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new BadRequestError("Validation error", parsed.error.flatten());
+    }
+
+    const idempotencyKeyHeader = req.header("Idempotency-Key");
+    if (!idempotencyKeyHeader || idempotencyKeyHeader.length > 128) {
+      throw new BadRequestError("Idempotency-Key header is required and must be at most 128 characters");
+    }
+
+    const requestHash = hashObject({
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
+      walletAddress: req.user.walletAddress,
+      offerRef: parsed.data.offerRef,
+      ...(parsed.data.repriceAccepted !== undefined && {
+        repriceAccepted: parsed.data.repriceAccepted,
+      }),
+    });
+
+    const bookingRepo = AppDataSource.getRepository(Booking);
+    const idempotencyRepo = AppDataSource.getRepository(IdempotencyKey);
+
+    const idem = await getOrCreateIdempotencyKey({
+      key: idempotencyKeyHeader,
+      method: "POST",
+      path: "/api/v1/bookings/from-offer",
+      requestHash,
+    });
+
+    if (
+      idem.method !== "POST" ||
+      idem.path !== "/api/v1/bookings/from-offer" ||
+      idem.requestHash !== requestHash
+    ) {
+      throw new ConflictError("Idempotency key reuse with different request");
+    }
+
+    if (idem.resourceId) {
+      const existing = await bookingRepo.findOne({ where: { id: idem.resourceId } });
+      if (existing) {
+        return res.status(200).json({ success: true, data: existing, idempotent: true });
+      }
+    }
+
+    const orchestrationService = new BookingOrchestrationService();
+    const booking = await orchestrationService.createPendingBookingFromValidatedOffer({
+      flightId: parsed.data.flightId,
+      passenger: parsed.data.passenger,
+      idempotencyKey: idempotencyKeyHeader,
+      walletAddress: req.user.walletAddress,
+      offerRef: parsed.data.offerRef,
+      repriceAccepted: parsed.data.repriceAccepted,
+    });
+
+    idem.resourceId = booking.id;
+    await idempotencyRepo.save(idem);
+
+    return res.status(201).json({
+      success: true,
+      data: booking,
+    });
   }),
 );
 
@@ -212,6 +347,13 @@ router.post(
       throw new ConflictError("Booking not ready for on-chain submission");
     }
 
+    // Offer expiration is enforced again at the payment/submission boundary:
+    // an offer that was live at booking creation may have expired while the
+    // traveler completed payment (#918).
+    if (booking.supplierOfferId) {
+      await supplierOfferStore.requireActive(booking.supplierOfferId);
+    }
+
     booking.status = "onchain_pending";
     await bookingRepo.save(booking);
 
@@ -224,9 +366,6 @@ router.post(
     );
 
     booking.sorobanTxHash = result.txHash;
-    booking.sorobanInnerTxHash = result.innerTxHash;
-    booking.sorobanFeeBumpTxHash = result.feeBumpTxHash ?? null;
-    booking.sorobanIsFeeBump = result.isFeeBump;
     booking.status = "onchain_submitted";
     booking.contractSubmitAttempts = (booking.contractSubmitAttempts || 0) + 1;
     await bookingRepo.save(booking);

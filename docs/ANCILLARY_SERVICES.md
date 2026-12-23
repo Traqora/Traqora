@@ -10,7 +10,10 @@ integer US-dollar cents.
 `airport`; lounge products are returned only when an airport is supplied.
 
 The following endpoints require the standard bearer token and enforce booking
-ownership when the booking has a wallet address:
+ownership: the booking's passenger wallet must match the authenticated wallet.
+A booking owned by another wallet (or with no owner) is reported as
+`404 Booking not found`, exactly like a booking that does not exist, so booking
+ids cannot be probed across accounts:
 
 - `POST /api/v1/ancillary/purchases` purchases a catalog item using `bookingId`,
   `serviceCode`, optional `quantity`, and optional `details`. Lounge purchases must
@@ -19,6 +22,8 @@ ownership when the booking has a wallet address:
   `targetClass`, and `bidCents`.
 - `GET /api/v1/ancillary/recommendations/:bookingId` excludes services already
   purchased for the booking.
+- `GET /api/v1/ancillary/availability/:bookingId/:serviceCode` checks whether a
+  service can currently be added to the booking.
 
 The server always resolves the price from its catalog. A caller cannot override a
 catalog price in the request.
@@ -46,3 +51,22 @@ npm run migration:run --workspace=packages/backend
 
 The `ancillary_purchases` table is append-oriented except for the single transition
 of an upgrade bid from `bid_pending` to either `bid_accepted` or `bid_rejected`.
+
+## Provider environment capability matrix (#942)
+
+The application-managed ancillary catalog is not the same thing as airline
+fulfilment. The maintained provider matrix is in
+`packages/backend/src/services/providerCapabilities.ts` and is covered by
+`packages/backend/tests/services/providerCapabilities.test.ts`.
+
+| Capability | Sandbox | Production |
+| --- | --- | --- |
+| Flight search | Repository fixtures; optional Amadeus test offers | Repository data with configured provider failover |
+| Booking | Application/contract flow only; no authoritative airline ticket | Soroban booking submission; airline ticketing is outside this boundary |
+| Catalog and pricing | Supported from deterministic application catalog | Supported from persisted application catalog |
+| Airline ancillary fulfilment | Unsupported | Unsupported unless a future carrier adapter is explicitly configured |
+| Status/gate data | Partial and may be absent | Partial; source, freshness, and conflicts must be checked |
+
+Sandbox success must not be used as evidence of production airline
+fulfilment. Missing provider fields are expected in both environments and must
+remain explicit to callers rather than being converted into confirmed data.
