@@ -135,6 +135,73 @@ describe('GET /api/v1/flights/search', () => {
     expect(response.body.data[1].id).toBe('TST-003');
   });
 
+  it('filters by a list of stop counts', async () => {
+    const { app } = buildTestContext();
+
+    const response = await request(app).get('/api/v1/flights/search').query({
+      ...baseQuery,
+      stops: '0,1',
+      sort: 'departure_time',
+      sort_order: 'asc',
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.map((f: { id: string }) => f.id)).toEqual([
+      'TST-001',
+      'TST-002',
+      'TST-003',
+    ]);
+  });
+
+  it('filters by departure_after and departure_before', async () => {
+    const { app } = buildTestContext();
+
+    const after = await request(app).get('/api/v1/flights/search').query({
+      ...baseQuery,
+      departure_after: '2026-05-01T10:00:00.000Z',
+      sort: 'departure_time',
+      sort_order: 'asc',
+    });
+    expect(after.status).toBe(200);
+    expect(after.body.data.map((f: { id: string }) => f.id)).toEqual(['TST-002', 'TST-003']);
+
+    const before = await request(app).get('/api/v1/flights/search').query({
+      ...baseQuery,
+      departure_before: '2026-05-01T11:00:00.000Z',
+      sort: 'departure_time',
+      sort_order: 'asc',
+    });
+    expect(before.status).toBe(200);
+    expect(before.body.data.map((f: { id: string }) => f.id)).toEqual(['TST-001']);
+
+    const window = await request(app).get('/api/v1/flights/search').query({
+      ...baseQuery,
+      departure_after: '2026-05-01T10:00:00.000Z',
+      departure_before: '2026-05-01T13:00:00.000Z',
+      sort: 'departure_time',
+      sort_order: 'asc',
+    });
+    expect(window.status).toBe(200);
+    expect(window.body.data.map((f: { id: string }) => f.id)).toEqual(['TST-002', 'TST-003']);
+  });
+
+  it('rejects inverted or malformed departure-time filters', async () => {
+    const { app } = buildTestContext();
+
+    const inverted = await request(app).get('/api/v1/flights/search').query({
+      ...baseQuery,
+      departure_after: '2026-05-01T13:00:00.000Z',
+      departure_before: '2026-05-01T10:00:00.000Z',
+    });
+    expect(inverted.status).toBe(400);
+
+    const malformed = await request(app).get('/api/v1/flights/search').query({
+      ...baseQuery,
+      departure_after: '10:00',
+    });
+    expect(malformed.status).toBe(400);
+  });
+
   it('supports cursor-based pagination', async () => {
     const { app } = await buildTestContext();
 

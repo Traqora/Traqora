@@ -49,6 +49,7 @@ import {
   SearchMemoryRepositories,
 } from "../../services/searchMemoryService";
 
+
 const convertSchema = z.object({
   amount: z.coerce.number().positive(),
   from: z.string().length(3),
@@ -256,15 +257,7 @@ export const createFlightRoutes = (
       throw new BadRequestError("Invalid round-trip search parameters", parsed.error.flatten());
     }
 
-    return executeRoundTripSearch(parsed.data, res);
-  }));
 
-  if (searchJobService) {
-    const jobOwnerKey = (req: Request): string =>
-      (req.user as { id?: string } | undefined)?.id ??
-      req.user?.walletAddress ??
-      req.ip ??
-      "unknown";
 
     const parseJobRequest = (body: unknown): SearchJobRequest => {
       const parsed = flightSearchBodySchema.safeParse(body ?? {});

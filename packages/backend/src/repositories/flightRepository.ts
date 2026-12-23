@@ -208,8 +208,7 @@ export class PostgresFlightRepository implements FlightRepository {
       index += 1;
     }
 
-    if (criteria.stops !== undefined) {
-      whereClauses.push(`stops = ANY($${index}::smallint[])`);
+ main
       values.push(criteria.stops);
       index += 1;
     }
@@ -217,6 +216,18 @@ export class PostgresFlightRepository implements FlightRepository {
     if (criteria.durationMax !== undefined) {
       whereClauses.push(`duration_minutes <= $${index}`);
       values.push(criteria.durationMax);
+      index += 1;
+    }
+
+    if (criteria.departureAfter !== undefined) {
+      whereClauses.push(`departure_time >= $${index}`);
+      values.push(criteria.departureAfter);
+      index += 1;
+    }
+
+    if (criteria.departureBefore !== undefined) {
+      whereClauses.push(`departure_time <= $${index}`);
+      values.push(criteria.departureBefore);
       index += 1;
     }
 
@@ -332,9 +343,18 @@ export class InMemoryFlightRepository implements FlightRepository {
       )
       .filter(
         (flight) =>
-          criteria.stops === undefined || criteria.stops.includes(flight.stops),
       )
       .filter((flight) => criteria.durationMax === undefined || flight.duration <= criteria.durationMax)
+      .filter(
+        (flight) =>
+          criteria.departureAfter === undefined ||
+          new Date(flight.departure_time).getTime() >= new Date(criteria.departureAfter).getTime()
+      )
+      .filter(
+        (flight) =>
+          criteria.departureBefore === undefined ||
+          new Date(flight.departure_time).getTime() <= new Date(criteria.departureBefore).getTime()
+      )
       .sort((left, right) => compareFlights(left, right, criteria.sortBy, sortOrder));
 
     // Keyset cursors seek past the cursor row; legacy offset cursors slice.

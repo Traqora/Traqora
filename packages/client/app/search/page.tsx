@@ -5,8 +5,7 @@ import { HomeNav } from "@/components/home-nav"
 import { ResultsList } from "@/components/flight-search/results-list"
 import { SearchForm, type SearchFormData } from "@/components/flight-search/search-form"
 import { useFlightSearch } from "@/hooks/use-flight-search"
-import type { FlightSearchParams } from "@/lib/api"
-import { useRouter } from "next/navigation"
+ main
 
 type SortBy = NonNullable<FlightSearchParams["sort"]>
 type SortOrder = NonNullable<FlightSearchParams["sort_order"]>
@@ -118,9 +117,6 @@ export default function SearchPage() {
     if (submittedSearch) runSearch(submittedSearch, validatedSort, validatedOrder)
   }
 
-  const retrySearch = () => {
-    if (submittedSearch) runSearch(submittedSearch, sortBy, sortOrder)
-  }
 
   return (
     <div className="min-h-screen bg-background">
@@ -151,10 +147,7 @@ export default function SearchPage() {
           <section aria-labelledby="return-results-heading" className="space-y-4">
             <h2 id="return-results-heading" className="text-xl font-semibold">Return flights</h2>
             <ResultsList
-              flights={inbound.flights}
-              isLoading={inbound.isLoading}
-              error={inbound.error}
-              hasMore={false}
+       hasMore={false}
               onLoadMore={() => {}}
               isLoadingMore={false}
               totalResults={inbound.flights.length}
