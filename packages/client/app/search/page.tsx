@@ -10,6 +10,7 @@ import { FlightComparison } from "@/components/flight-comparison"
 import { useFlightSearch } from "@/hooks/use-flight-search"
 import { useSearchUrlState } from "@/hooks/lib/useSearchUrlState"
 import { apiClient, SavedSearch, SearchHistoryEntry } from "@/lib/api"
+import { airportLocalHour } from "@/lib/airport-time"
 import { buildSearchShareLink, decodeSearchQueryFromUrl } from "@/lib/search-sharing"
 
 const FILTERS_STORAGE_KEY = "traqora:flight-search-filters"
@@ -261,7 +262,22 @@ export default function SearchPage() {
     return set.size > 0 ? Array.from(set) : undefined
   }, [flights])
 
-  const selectedFlightsForComparison = flights.filter((f) => compareIds.includes(f.id))
+  // Departure-window buckets are multi-select unions of hour ranges, which a
+  // single after/before pair cannot express — filter on the origin airport's
+  // local departure hour instead.
+  const filteredFlights = useMemo(() => {
+    const ranges = filters.departureWindow
+      .map(departureWindowToHours)
+      .filter((range): range is [number, number] => range !== null)
+    if (ranges.length === 0) return flights
+    return flights.filter((flight) => {
+      const hour = airportLocalHour(flight.departure_time, flight.from)
+      if (hour === null) return true
+      return ranges.some(([start, end]) => hour >= start && hour < end)
+    })
+  }, [flights, filters.departureWindow])
+
+  const selectedFlightsForComparison = filteredFlights.filter((f) => compareIds.includes(f.id))
   const applySearchMemory = (query: SearchFormData) => {
     handleSearch(query)
   }
@@ -344,7 +360,7 @@ export default function SearchPage() {
     <div className="min-h-screen bg-background">
 
             <ResultsList
-              flights={flights}
+              flights={filteredFlights}
               isLoading={isLoading}
               error={error}
               hasSearched={lastQuery !== null}

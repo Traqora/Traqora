@@ -44,6 +44,10 @@ export interface FlightSearchCriteria {
   airlines?: string[];
   stops?: number[];
   durationMax?: number;
+  /** ISO-8601 timestamp; inclusive lower bound on departure_time. */
+  departureAfter?: string;
+  /** ISO-8601 timestamp; inclusive upper bound on departure_time. */
+  departureBefore?: string;
   sortBy: FlightSortBy;
   sortOrder?: SortOrder;
   cursor?: string;

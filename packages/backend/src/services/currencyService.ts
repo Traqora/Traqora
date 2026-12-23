@@ -30,7 +30,8 @@ export class CurrencyService {
   private readonly cacheTtlMs = 5 * 60 * 1000; // 5 minutes cache validity
   private readonly staleThresholdMs = 60 * 60 * 1000; // 1 hour - reject rates older than this
   private readonly feeRate = 0.005;
-  private readonly apiBaseUrl = 'https://api.exchangerate-api.com/v4/latest';
+  private readonly apiBaseUrl =
+    process.env.CURRENCY_API_BASE_URL || 'https://api.exchangerate-api.com/v4/latest';
   
   private roundingPolicy: RoundsPolicy = {
     roundingMode: 'HALF_UP',

@@ -165,7 +165,7 @@ export class PostgresFlightRepository implements FlightRepository {
   }
 
   async searchFlights(criteria: FlightSearchCriteria, pagination: FlightPagination): Promise<Flight[]> {
-    const values: Array<string | number | string[]> = [];
+    const values: Array<string | number | string[] | number[]> = [];
     const whereClauses: string[] = [];
     let index = 1;
 
@@ -207,8 +207,8 @@ export class PostgresFlightRepository implements FlightRepository {
       index += 1;
     }
 
-    if (criteria.stops !== undefined) {
-      whereClauses.push(`stops = $${index}`);
+    if (criteria.stops !== undefined && criteria.stops.length > 0) {
+      whereClauses.push(`stops = ANY($${index}::int[])`);
       values.push(criteria.stops);
       index += 1;
     }
@@ -216,6 +216,18 @@ export class PostgresFlightRepository implements FlightRepository {
     if (criteria.durationMax !== undefined) {
       whereClauses.push(`duration_minutes <= $${index}`);
       values.push(criteria.durationMax);
+      index += 1;
+    }
+
+    if (criteria.departureAfter !== undefined) {
+      whereClauses.push(`departure_time >= $${index}`);
+      values.push(criteria.departureAfter);
+      index += 1;
+    }
+
+    if (criteria.departureBefore !== undefined) {
+      whereClauses.push(`departure_time <= $${index}`);
+      values.push(criteria.departureBefore);
       index += 1;
     }
 
@@ -317,8 +329,23 @@ export class InMemoryFlightRepository implements FlightRepository {
         (flight) =>
           normalizedAirlines.length === 0 || normalizedAirlines.includes(flight.airline.toLowerCase())
       )
-      .filter((flight) => criteria.stops === undefined || flight.stops === criteria.stops)
+      .filter(
+        (flight) =>
+          criteria.stops === undefined ||
+          criteria.stops.length === 0 ||
+          criteria.stops.includes(flight.stops)
+      )
       .filter((flight) => criteria.durationMax === undefined || flight.duration <= criteria.durationMax)
+      .filter(
+        (flight) =>
+          criteria.departureAfter === undefined ||
+          new Date(flight.departure_time).getTime() >= new Date(criteria.departureAfter).getTime()
+      )
+      .filter(
+        (flight) =>
+          criteria.departureBefore === undefined ||
+          new Date(flight.departure_time).getTime() <= new Date(criteria.departureBefore).getTime()
+      )
       .sort((left, right) => compareFlights(left, right, criteria.sortBy, sortOrder));
 
     return filtered.slice(pagination.offset, pagination.offset + pagination.limit);

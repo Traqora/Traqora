@@ -125,6 +125,35 @@ export function formatAirportClock(isoTimestamp: string, airportCode: string | n
   };
 }
 
+const hourFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function hourFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = hourFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour: "2-digit",
+      hourCycle: "h23",
+    });
+    hourFormatterCache.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+/**
+ * Hour of day (0-23) of an instant in the given airport's local time zone.
+ * Returns null for unparseable timestamps. Useful for time-of-day filters.
+ */
+export function airportLocalHour(
+  isoTimestamp: string,
+  airportCode: string | null | undefined,
+): number | null {
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return null;
+  const hour = parseInt(hourFormatter(airportTimeZone(airportCode)).format(date), 10);
+  return Number.isNaN(hour) ? null : hour % 24;
+}
+
 /** Format the calendar date in the airport's local time zone. */
 export function formatAirportDate(
   isoTimestamp: string,
@@ -143,4 +172,4 @@ export function formatAirportDate(
 }
 
 export { AIRPORT_TIMEZONES };
-export default { airportTimeZone, formatAirportClock, formatAirportDate, AIRPORT_TIMEZONES };
+export default { airportTimeZone, formatAirportClock, formatAirportDate, airportLocalHour, AIRPORT_TIMEZONES };

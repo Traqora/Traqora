@@ -51,15 +51,19 @@ const searchQuerySchema = z
     stops: z
       .string()
       .optional()
-      .transform((value: string | undefined) =>
-        value
-          ? value
-              .split(",")
-              .map((s) => parseInt(s.trim(), 10))
-              .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 2)
-          : undefined,
-      ),
+      .transform((value: string | undefined) => {
+        if (!value) {
+          return undefined;
+        }
+        const parsed = value
+          .split(",")
+          .map((s) => parseInt(s.trim(), 10))
+          .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 2);
+        return parsed.length > 0 ? parsed : undefined;
+      }),
     duration_max: z.coerce.number().int().min(30).max(2000).optional(),
+    departure_after: z.string().datetime({ offset: true }).optional(),
+    departure_before: z.string().datetime({ offset: true }).optional(),
     sort: z
       .enum(["price", "duration", "departure_time", "rating"])
       .default("price"),
@@ -191,6 +195,14 @@ export const createFlightRoutes = (
       throw new BadRequestError("price_min must be less than or equal to price_max");
     }
 
+    if (
+      q.departure_after !== undefined &&
+      q.departure_before !== undefined &&
+      new Date(q.departure_after).getTime() > new Date(q.departure_before).getTime()
+    ) {
+      throw new BadRequestError("departure_after must be less than or equal to departure_before");
+    }
+
     const targetCurrency = q.currency.toUpperCase();
 
     try {
@@ -205,6 +217,8 @@ export const createFlightRoutes = (
         airlines: q.airlines,
         stops: q.stops,
         durationMax: q.duration_max,
+        departureAfter: q.departure_after,
+        departureBefore: q.departure_before,
         sortBy: q.sort,
         sortOrder: q.sort_order,
         cursor: q.cursor,
