@@ -83,7 +83,7 @@
     "@types/jest": "^30.0.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint-config-next": "^16.2.1",
+    "eslint-config-next": "^16.5.3",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
     "openapi-typescript": "^7.0.0",
