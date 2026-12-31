@@ -11,6 +11,10 @@ export interface FlightSearchParams {
   airlines?: string[]
   stops?: number[]
   duration_max?: number
+  /** ISO-8601 timestamp; inclusive lower bound on departure time. */
+  departure_after?: string
+  /** ISO-8601 timestamp; inclusive upper bound on departure time. */
+  departure_before?: string
   sort?: "price" | "duration" | "departure_time" | "rating"
   sort_order?: "asc" | "desc"
   cursor?: string
@@ -661,6 +665,8 @@ export async function searchFlights(params: FlightSearchParams): Promise<FlightS
   if (params.airlines && params.airlines.length > 0) searchParams.append('airlines', params.airlines.join(','))
   if (params.stops && params.stops.length > 0) searchParams.append('stops', params.stops.join(','))
   if (params.duration_max !== undefined) searchParams.append('duration_max', params.duration_max.toString())
+  if (params.departure_after) searchParams.append('departure_after', params.departure_after)
+  if (params.departure_before) searchParams.append('departure_before', params.departure_before)
   if (params.sort) searchParams.append('sort', params.sort)
   if (params.sort_order) searchParams.append('sort_order', params.sort_order)
   if (params.cursor) searchParams.append('cursor', params.cursor)
